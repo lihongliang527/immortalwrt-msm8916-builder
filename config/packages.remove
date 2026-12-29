@@ -1,0 +1,10 @@
+# 自定义移除软件包（每行一个包名，支持 # 注释）。
+# 在 make defconfig 前会同时取消 CONFIG_PACKAGE_<pkg> 与 CONFIG_DEFAULT_<pkg>，
+# defconfig 后会校验确实未选中；若被其它包强依赖，编译会报错并给出包名。
+#
+# 示例：
+# luci-app-upnp
+# luci-app-simadmin
+# luci-app-package-manager
+# luci-theme-bootstrap
+# luci-i18n-firewall-zh-cn

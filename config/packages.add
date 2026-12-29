@@ -1,0 +1,11 @@
+# 自定义新增软件包（每行一个包名，支持 # 注释）。
+# 这里的内容对 workflow 的每次编译生效；也可在手动触发时用 extra_packages 临时追加。
+#
+# 示例（取消注释前请确认对应 feed 或插件源已启用）：
+# luci-app-ttyd
+# luci-app-wol
+# luci-app-openclash        # 需先在 config/feeds-7x.conf / feeds-6x.conf 启用 small 源
+# luci-app-passwall         # 同上
+# luci-app-store            # istore 源已默认启用（7.x）
+# luci-app-adguardhome
+# kmod-usb-net-rndis

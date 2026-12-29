@@ -1,0 +1,26 @@
+#!/bin/sh
+# /lib/preinit/79-format-rootfs-data
+# Automatically format rootfs_data partition if empty
+
+ROOTFS_DATA="/dev/mmcblk0p15"
+
+has_valid_f2fs() {
+    local magic
+    magic=$(dd if="$1" bs=1 skip=1024 count=4 2>/dev/null | hexdump -e '1/4 "%08x"')
+
+    [ "$magic" = "f2f52010" ]
+}
+
+preinit_format_rootfs_data() {
+    [ -b "$ROOTFS_DATA" ] || return 0
+
+    if has_valid_f2fs "$ROOTFS_DATA"; then
+        return 0
+    fi
+
+    if mkfs.f2fs -f -l rootfs_data "$ROOTFS_DATA"; then
+        sync
+        sleep 2
+        reboot
+    fi
+}

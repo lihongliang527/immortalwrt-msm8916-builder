@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Stage 1: load feed list and install standalone third-party packages (before feeds update).
+set -euo pipefail
+
+WORKSPACE="${WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+cd "$WORKSPACE"
+: "${KERNEL_SOURCE:?}"
+
+case "$KERNEL_SOURCE" in
+  official) feeds_conf="$WORKSPACE/config/feeds-7x.conf" ;;
+  lkiuyu)   feeds_conf="$WORKSPACE/config/feeds-6x.conf" ;;
+  *) echo "::error::未知 KERNEL_SOURCE=$KERNEL_SOURCE" >&2; exit 1 ;;
+esac
+
+echo "[part1] feeds 配置: $feeds_conf"
+cp "$feeds_conf" openwrt/feeds.conf.default
+python3 "$WORKSPACE/scripts/normalize-crlf.py" openwrt/feeds.conf.default
+
+# 独立第三方插件（config/plugins.conf）直接进入 openwrt/package/<name>
+python3 "$WORKSPACE/scripts/install_plugins.py" \
+  --config "$WORKSPACE/config/plugins.conf" \
+  --dest "$WORKSPACE/openwrt/package" \
+  --work-dir "$WORKSPACE/build/plugin-src"

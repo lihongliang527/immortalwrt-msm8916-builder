@@ -1,0 +1,7 @@
+# Architecture-level aarch64_generic feeds for userspace packages.
+# Target/kmod feed is intentionally omitted: this custom target is not published upstream.
+https://mirrors.pku.edu.cn/immortalwrt/snapshots/packages/aarch64_generic/base/packages.adb
+https://mirrors.pku.edu.cn/immortalwrt/snapshots/packages/aarch64_generic/luci/packages.adb
+https://mirrors.pku.edu.cn/immortalwrt/snapshots/packages/aarch64_generic/packages/packages.adb
+https://mirrors.pku.edu.cn/immortalwrt/snapshots/packages/aarch64_generic/routing/packages.adb
+https://mirrors.pku.edu.cn/immortalwrt/snapshots/packages/aarch64_generic/telephony/packages.adb

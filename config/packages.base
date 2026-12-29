@@ -1,0 +1,9 @@
+# 所有内核分支共用的基础软件包（每行一个，支持 # 注释）。
+# 这些包保证 LuCI、Argon 主题、4G 模组管理可用。
+luci
+luci-app-firewall
+luci-theme-argon
+luci-i18n-base-zh-cn
+modemmanager
+qmi-utils
+luci-proto-modemmanager

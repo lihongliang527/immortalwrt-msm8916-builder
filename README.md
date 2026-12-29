@@ -1,0 +1,281 @@
+# ImmortalWrt MSM8916 云编译仓库（高通 410 随身 Wi-Fi）
+
+面向高通 410（MSM8916 / msm89xx）随身 Wi-Fi 设备的 ImmortalWrt 固件云编译项目：Fork 到自己的 GitHub 账号后，在 **Actions** 页面点一次 **Run workflow** 即可在线编译，本地不需要安装 Linux、Docker 或编译环境。
+
+项目结构参考了 [`x7780/immortalwrt-Actios`](https://github.com/x7780/immortalwrt-Actios) 的 `config/` + `diy-part*.sh` + `files/` + Actions 组织方式，并吸收了 `jz02v10 + Linux 7.3.11` 实机验收构建中的关键修复（F2FS/USB 内建、wcn36xx Wi-Fi 首启配置、CRLF 规范化等）。
+
+## 主要特性
+
+- **内核可选**：`7.3.11`（默认）、`7.4`（自动跟随最新 7.4.x）、`6.18`、`6.12`，并支持手动指定 `7.3.x / 7.4.x` 精确版本。
+- **软件包可增删**：`config/packages.add` / `packages.remove` 持久化配置，或在手动触发时用 `extra_packages` / `remove_packages` 临时覆盖；`defconfig` 后自动校验，未知包名或被强依赖的移除项会直接报错。
+- **第三方插件入口**：可在 `config/feeds-7x.conf` / `feeds-6x.conf` 启用第三方 feed（如 small-package、iStore），也可用 `config/plugins.conf` 直接克隆独立插件仓库。
+- **首启自动初始化**：编译前由 `config/system.conf` 生成首启脚本，自动设置 **Web 管理地址、root 登录密码、Wi-Fi 名称/密码、DNS、时区、UPnP** 等。
+- **产物完整**：Actions Artifacts 与 GitHub Release 同时提供固件镜像、EDL/9008 镜像包、构建信息与 SHA256 校验；7.x 额外提供 `sysupgrade.bin` 系统内升级包。
+
+## 支持的内核与机型
+
+### 内核预设
+
+| workflow 选项 | 实际版本 | 上游源码 | msm89xx 覆盖层 | 说明 |
+| --- | --- | --- | --- | --- |
+| `7.3.11`（默认） | Linux 7.3.11 | 官方 `immortalwrt/immortalwrt` | `overlay/msm89xx` | 沿用 jz02v10 实机验收的版本与配置，推荐首次使用 |
+| `7.4` | 自动取 kernel.org 最新 7.4.x；离线回退 7.4 | 官方 `immortalwrt/immortalwrt` | `overlay/msm89xx` | 已有 jz02v10 实机测试记录；可用 `kernel_override` 固定具体版本 |
+| `6.18` | 6.18.35（锁定） | `lkiuyu/immortalwrt` | 无（原生 target） | 参考仓库同源，opkg 体系；已通过 defconfig 校验 |
+| `6.12` | 6.12.93（锁定） | `lkiuyu/immortalwrt` | 无（原生 target） | 参考仓库配置基线；已通过 defconfig 校验 |
+
+> 7.3/7.4 的“官方源码 + 覆盖层”路径与 6.12/6.18 的“lkiuyu 原生 target”路径由脚本自动切换，不需要手动改 workflow。
+
+### 机型（workflow 的 `device` 选项）
+
+`jz02v10`（默认）、`ufi003`、`ufi001c`、`ufi001b`、`ufi103s`、`qrzl903`、`w001`、`uz801`、`mf32`、`mf601`、`wf2`、`sp970v11`、`sp970v10`
+
+对应 target profile 为 `openstick-<device>`（target `msm89xx/msm8916`）。
+
+## 快速开始
+
+1. **Fork** 本仓库到你的 GitHub 账号（或把本目录推送到一个启用了 Actions 的仓库）。
+2. 打开仓库的 **Actions** → 左侧选择 **Build ImmortalWrt for MSM8916** → 点击 **Run workflow**。
+3. 按下表选择参数，点击绿色 **Run workflow** 开始编译：
+
+| 输入项 | 必填 | 说明 |
+| --- | --- | --- |
+| `device` | 是 | 机型，默认 `jz02v10` |
+| `kernel_version` | 是 | `7.3.11` / `7.4` / `6.18` / `6.12` |
+| `kernel_override` | 否 | 精确指定 7.3.x / 7.4.x，例如 `7.4.3`、`7.3.12`；留空按预设 |
+| `extra_packages` | 否 | 本次额外追加的包，逗号或空格分隔，例如 `luci-app-ttyd,luci-app-wol` |
+| `remove_packages` | 否 | 本次额外移除的包，例如 `luci-app-upnp` |
+| `upstream_ref` | 否 | 覆盖上游 commit / branch / tag；留空使用 `config/upstreams.conf` 中的锁定提交 |
+| `create_release` | 否 | 是否在编译成功后创建 GitHub Release，默认开启 |
+
+4. 等待编译完成（通常约 1.5–2 小时，包越多越慢；单任务上限 6 小时）。
+5. 在 **Actions → 本次运行页面 → Artifacts** 下载 `immortalwrt-<device>-linux-<kernel>`；若开启了 Release，也可在 **Releases** 页面下载。
+
+也可以用 GitHub CLI 触发：
+
+```bash
+gh workflow run build.yml \
+  -f device=jz02v10 \
+  -f kernel_version=7.3.11 \
+  -f extra_packages="luci-app-ttyd" \
+  -f remove_packages=""
+```
+
+## 配置修改指南
+
+### 1. 系统初始化：`config/system.conf`
+
+这是管理地址、后台密码、Wi-Fi 与 DNS 的唯一配置入口。修改并提交后重新触发编译即可，无需改动其它文件。
+
+| 配置项 | 示例默认值 | 作用 |
+| --- | --- | --- |
+| `HOSTNAME` | `ImmortalWrt` | 设备主机名 |
+| `LAN_IP` | `192.168.10.1` | **Web 后台与 SSH 管理地址**（LAN 静态 IP） |
+| `LAN_NETMASK` | `255.255.255.0` | LAN 子网掩码（支持 /24–/30） |
+| `ROOT_PASSWORD` | `ChangeMe_Admin_2026` | **root 后台登录密码**（LuCI 与 SSH 共用，至少 8 位） |
+| `WIFI_COUNTRY` | `CN` | Wi-Fi 国家/地区代码（决定可用信道） |
+| `WIFI_SSID` | `ImmortalWrt` | **Wi-Fi 热点名称**（UTF-8 1–32 字节） |
+| `WIFI_PASSWORD` | `ChangeMe_WiFi_2026` | **Wi-Fi 密码**（WPA2-PSK，8–63 位 ASCII） |
+| `WIFI_CHANNEL` | `1` | 2.4 GHz 信道（CN 为 1–13） |
+| `WIFI_HTMODE` | `HT20` | `HT20` 或 `HT40` |
+| `DNS_SERVERS` | `223.5.5.5 119.29.29.29` | **DNS 服务器**，空格分隔，1–8 个 IPv4/IPv6 |
+| `ZONENAME` | `Asia/Shanghai` | 时区名称 |
+| `TIMEZONE` | `CST-8` | POSIX 时区字符串 |
+| `LUCI_LANG` | `zh_cn` | LuCI 语言（`zh_cn` / `en`） |
+
+**密码的隐私处理（推荐）**
+
+- 仓库内只保留 `ChangeMe_*` 占位值。真实密码建议在仓库 **Settings → Secrets and variables → Actions** 新建 Secret：
+  - `ROOT_PASSWORD`：覆盖 `config/system.conf` 中的 root 密码；
+  - `WIFI_PASSWORD`：覆盖 Wi-Fi 密码。
+- Secret 仅在编译时注入 `scripts/render_init.py`，不会写入日志、`BUILD-INFO.txt` 或 Release 说明。
+- **重要**：无论来自文件还是 Secret，密码最终都会写入固件首启脚本（root 密码与 Wi-Fi 密码需要设备离线可用），拿到固件的人理论上可以提取。**公开仓库若使用真实密码，请关闭 `create_release` 或保持占位值并在首次登录后修改**。
+
+**首启行为**
+
+- `scripts/render_init.py` 读取 `config/system.conf`，生成：
+  - `files/etc/uci-defaults/99-custom-init`：首次启动写入主机名、时区、root 密码、LAN IP、DHCP 地址池（自动避开管理 IP）、dnsmasq DNS（`noresolv=1`）、LuCI 语言/Argon 主题、UPnP 外部区域等；
+  - `files/etc/hotplug.d/ieee80211/20-custom-wifi`：wcn36xx 的 `radio0` 在开机约 50 秒后才注册，该脚本在 `10-wifi-detect` 之后**一次性**写入 Wi-Fi 国家、信道、HT 模式、SSID、WPA2 密码并重载网络。
+- Wi-Fi 默认值只在首次启动应用一次（通过 `/etc/custom-wifi.pending` 标记）；之后在 LuCI 中修改 Wi-Fi 配置不会被开机覆盖。
+- 若 DNS 使用 `noresolv=1` 后需要让上游 DNS 参与解析，可在设备上执行 `uci delete dhcp.@dnsmasq[0].noresolv && uci commit dhcp && /etc/init.d/dnsmasq restart`。
+
+### 2. 软件包增删
+
+| 文件 / 输入 | 作用 |
+| --- | --- |
+| `config/packages.base` | 所有内核分支共用的基础包（LuCI、Argon、ModemManager 等） |
+| `config/packages.7x` | 仅 7.3/7.4 启用的推荐包（SimAdmin、UPnP、ADB、USB Gadget 等） |
+| `config/packages.6x` | 仅 6.12/6.18 追加的推荐包（UPnP 等） |
+| `config/packages.add` | **你新增的包**，每行一个，`#` 注释；每次编译生效 |
+| `config/packages.remove` | **你移除的包**，每行一个；会同时取消 `PACKAGE_` 与 `DEFAULT_` 选中 |
+| workflow `extra_packages` / `remove_packages` | 仅对本次编译生效，叠加在文件配置之上 |
+
+示例：在 `config/packages.add` 中写入（去掉 `#`）：
+
+```text
+luci-app-ttyd
+luci-app-wol
+```
+
+或在 workflow 的 `extra_packages` 中临时填写：`luci-app-ttyd,luci-app-wol`。
+
+移除示例：把 `luci-app-upnp` 写入 `config/packages.remove`，或在 `remove_packages` 填 `luci-app-upnp`。如果移除某个应用，它的中文翻译包（如 `luci-i18n-upnp-zh-cn`）会被 `defconfig` 自动取消，构建会给出提示而不报错；若移除的包被其它包强依赖，校验步骤会失败并列出包名。
+
+> 编译流程在 `make defconfig` 之后运行 `scripts/configure_build.py verify`：新增但未选中的包（包名不存在、feed 未启用、依赖不满足）会直接让任务失败，避免“填了包名但固件里没有”的静默问题。
+
+### 3. 第三方插件与 feed
+
+**方式 A：启用第三方 feed**
+
+编辑 `config/feeds-7x.conf`（7.3/7.4）或 `config/feeds-6x.conf`（6.12/6.18）：
+
+- `istore` 已在 7.x 默认启用；6.x 默认注释。
+- `small-package`（OpenClash / PassWall / SSR Plus 等合集）默认注释，按需取消注释：
+
+```text
+src-git small https://github.com/kenzok8/small-package.git
+```
+
+然后把包名加入 `config/packages.add` 或 workflow 的 `extra_packages`，例如 `luci-app-openclash`、`luci-app-passwall`。`scripts/cleanup_feeds.sh` 会自动删除 `small` / `smpackage` feed 中与系统冲突的基础包目录（`base-files`、`dnsmasq`、`firewall*`、`nftables`、`ppp`、`opkg` 等）。
+
+> 第三方 feed 的 apk / 新内核兼容性由源维护者决定；在 7.x 上遇到编译失败时，可改用 6.18 分支，或使用方式 B 引入单个插件，或查看该 feed 的 issue。
+
+**方式 B：引入独立插件仓库**
+
+编辑 `config/plugins.conf`，每行格式为 `名称|Git 地址|分支/标签/提交（可空）|仓库内子目录（可空）`：
+
+```text
+luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-openclash
+```
+
+编译前 `scripts/install_plugins.py` 会把它克隆到 `openwrt/package/<名称>`；随后把 `luci-app-openclash` 加入 `config/packages.add` 或 `extra_packages` 即可选中。子目录下必须存在 `Makefile`，否则会报错。
+
+### 4. 内核版本
+
+- **常规切换**：在 workflow 的 `kernel_version` 选择预设。
+- **精确版本（仅 7.3.x / 7.4.x）**：在 `kernel_override` 填写 `7.4.3`、`7.3.12` 等；脚本会从 kernel.org 的 `sha256sums.asc` 查询并校验哈希。
+- **新增预设**：编辑 `config/kernels.json`，增加一个条目（`source` 为 `official` 或 `lkiuyu`、`series`、`version`、`sha256`、`track`），并在 workflow 的 `kernel_version.options` 中加上同名选项。7.x 新分支还需要 `overlay/msm89xx` 中存在对应的 `patches-<series>`、`config-<series>`、`hack-<series>`。
+- **锁定或更换上游提交**：编辑 `config/upstreams.conf` 的 `OFFICIAL_REF` / `LKIUYU_REF`；或在 workflow 填 `upstream_ref` 只覆盖当次。7.4 的 `track: true` 会联网取最新 7.4.x，失败时回退到锁定值。
+
+### 5. 机型与静态文件
+
+- 机型在 workflow 的 `device` 选项中选择；`scripts/configure_build.py` 会自动把 7.x 种子或 6.x 基线切换到目标机型及其三个固件包。
+- `files/` 是静态覆盖层，会与生成的初始化脚本合并后放入 `openwrt/files`。目前包含 7.x 的 apk 国内镜像源与 6.x 的 opkg 源；可在此添加其它静态文件（如自定义 `/etc/rc.local`）。
+- 其它可调脚本：`scripts/diy-part1.sh`（feeds 前）、`scripts/diy-part2.sh`（feeds 后、补丁/默认值/覆盖层）、`scripts/cleanup_feeds.sh`、`scripts/package_firmware.py`。
+
+## 目录结构与文件作用
+
+```text
+.
+├── .github/workflows/build.yml       # 唯一的云编译 workflow（手动触发、产物上传、Release）
+├── config/
+│   ├── system.conf                   # ★ 管理地址 / root 密码 / Wi-Fi / DNS / 时区
+│   ├── kernels.json                  # 内核预设、来源与 SHA256
+│   ├── upstreams.conf                # 上游仓库地址与锁定提交
+│   ├── seed-7x.conf                  # 7.x 精简种子配置（@DEVICE@ 占位）
+│   ├── baseline-6x.config            # 6.x 参考基线配置（自动切换机型块）
+│   ├── packages.base                 # 所有分支共用基础包
+│   ├── packages.7x / packages.6x     # 分分支推荐包
+│   ├── packages.add                  # ★ 自定义新增包
+│   ├── packages.remove               # ★ 自定义移除包
+│   ├── feeds-7x.conf / feeds-6x.conf # feed 源（含第三方插件源示例）
+│   └── plugins.conf                  # ★ 独立第三方插件仓库
+├── files/                            # 静态文件覆盖层（apk/opkg 软件源等）
+├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
+├── scripts/
+│   ├── resolve_kernel.py             # 解析内核预设/精确版本与哈希
+│   ├── render_init.py                # 从 system.conf 生成首启脚本
+│   ├── prepare_source.sh             # 克隆上游、应用 overlay、锁定内核
+│   ├── diy-part1.sh                  # feeds 配置 + 独立插件安装
+│   ├── cleanup_feeds.sh              # 清理第三方 feed 冲突基础包
+│   ├── diy-part2.sh                  # 核心补丁、系统默认值、合并覆盖层
+│   ├── configure_build.py            # 生成/校验 .config（机型 + 包增删）
+│   ├── package_firmware.py           # 收集产物、EDL 镜像打包、校验与发布说明
+│   ├── install_plugins.py            # plugins.conf 解析与克隆
+│   ├── normalize-crlf.py             # Windows CRLF -> LF 规范化
+│   ├── filter-kconfig-builtin-y.py   # 保持 target 中 =y 的内核选项内建
+│   ├── patch-target-builtin-y.patch  # 把上述过滤器接入 kernel-defaults.mk
+│   └── apt-deps.txt                  # Ubuntu 编译依赖
+├── tests/test_scripts.py             # 离线自测（unittest）
+├── README.md
+└── LICENSE
+```
+
+★ 为最常修改的配置入口。
+
+## 工作流做了什么
+
+1. 释放磁盘空间，安装 Ubuntu 编译依赖（含 `mkbootimg`、`img2simg`、设备树编译器等）。
+2. 解析内核预设；如选择 7.4 会联网查询 kernel.org 最新 7.4.x 与哈希。
+3. 从 `config/system.conf` 生成首启初始化脚本与 Wi-Fi 热插拔脚本（密码不打印）。
+4. 按内核来源克隆上游并锁定提交：7.x 复制 `overlay/msm89xx` 并规范行尾；6.x 直接使用 lkiuyu 原生 target。
+5. 写入对应 feeds 配置，安装 `plugins.conf` 中的独立插件，更新并安装 feeds，清理冲突包。
+6. 应用核心补丁（7.x：libnftnl / image.mk / mac80211 / builtin-y 优先级）、基础系统默认值，并合并 `files/` 覆盖层。
+7. 生成 `.config`（机型 + 基础包 + 推荐包 + 新增 - 移除），`make defconfig` 后逐项校验。
+8. 预下载并校验内核源码包哈希，下载其余软件包源码。
+9. 并行编译（失败时自动单线程 `V=s` 重试一次并输出错误摘要）。
+10. 整理产物、生成 EDL 镜像包与校验文件，上传 Actions Artifact，按开关创建 Release。
+
+## 获取编译产物
+
+- **Actions Artifacts**：运行页面底部 `immortalwrt-<device>-linux-<version>`，保留 14 天。
+- **GitHub Releases**：`create_release` 开启时自动发布，标签格式 `msm8916-<device>-linux-<version>-<YYYYMMDD-HHMM>`。
+- 产物目录 `dist/` 主要文件：
+
+| 文件 | 用途 |
+| --- | --- |
+| `immortalwrt-msm89xx-msm8916-openstick-<device>-squashfs-sysupgrade.bin` | **系统内升级（仅 7.x）**：已运行 OpenWrt/ImmortalWrt 时使用 `sysupgrade`（不保留配置加 `-n`）；6.x 上游 target 只输出 boot/system，不生成此文件 |
+| `...-squashfs-boot.img` / `...-squashfs-system.img` | OpenWrt 原始 boot / system 镜像（7.x 与 6.x 均有） |
+| `flash-edl-<device>-linux-<version>.zip` | **7.x 首次刷入 / 9008 EDL 镜像包**：512 字节对齐的 raw `boot.img`、`rootfs.img` 与说明 |
+| `flash-images-<device>-linux-<version>.zip` | **6.x 镜像包**：原始 `boot.img` 与 `system.img`（该上游 target 的 system 为 sparse 格式，不做二次转换）；按 6.x 对应流程刷写 |
+| `*.manifest`、`config.buildinfo`、`feeds.buildinfo`、`profiles.json`、`sha256sums` | 构建元数据与 OpenWrt 原始校验 |
+| `BUILD-INFO.txt` | 机型、内核、上游提交、初始化摘要（不含密码）、包增删记录 |
+| `release-notes.md` | Release 说明 |
+| `SHA256SUMS.txt` | 整个 `dist/` 的 SHA256 校验清单 |
+
+刷机前请阅读 zip 内 `README.txt`：**首次从原厂 Android 转换前必须完整备份分区，尤其是 `fsc`、`fsg`、`modemst1`、`modemst2` 等基带/射频校准分区**；不同机型的 GPT 与分区偏移不同，请使用与机型匹配的刷机脚本，不要直接套用其它机型的扇区号。
+
+## 首次启动后如何验证初始化是否生效
+
+设备启动约 1–2 分钟（wcn36xx 注册较慢）后：
+
+```sh
+# 管理地址
+uci get network.lan.ipaddr
+# 主机名 / 时区
+uci get system.@system[0].hostname
+uci get system.@system[0].timezone
+# Wi-Fi（SSID、WPA2、密码、国家、信道）
+uci show wireless | grep -E 'ssid=|key=|encryption=|country=|channel=|htmode='
+# DNS（应看到 server 列表与 noresolv='1'）
+uci show dhcp.@dnsmasq[0]
+# 用 root 密码登录 http://<LAN_IP>/ 或 ssh root@<LAN_IP>
+```
+
+## 注意事项与已知限制
+
+- **社区 target**：`msm89xx` 不是 OpenWrt/ImmortalWrt 官方 target；7.x 依赖 `overlay/msm89xx`，6.x 依赖 `lkiuyu/immortalwrt`。上游或第三方 feed 变动可能导致编译失败；首次建议先编默认的 `jz02v10 + 7.3.11`，再尝试其它组合。
+- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-simadmin`、`luci-app-package-manager` 等 7.x 专属推荐包；其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `flash-images-*.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
+- **内核版本**：7.3/7.4 的补丁集固定来自 `overlay/msm89xx`；选择 `kernel_override` 的更高补丁版本时，内核源码变化可能导致补丁偏移甚至失败，需自行验证。6.x 的版本来自锁定提交与 `kernels.json`。
+- **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
+- **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。
+- **构建时长**：约 1.5–2 小时；GitHub 单 job 上限 6 小时，超时会失败。免费额度有限，请按需编译。
+- **刷机风险**：刷机有变砖风险；请先备份原厂全盘与关键分区，刷写过程不要断电。
+
+## 本地自测（可选）
+
+虽然编译全部在 Actions 完成，仓库脚本可离线自测（需要 Python 3.10+ 与 Git）：
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+测试覆盖：首启脚本渲染与转义、非法配置拒绝、内核预设/精确版本解析、7.x 与 6.x 配置生成与包校验、产物打包与 512 字节对齐、独立插件安装。
+
+## 致谢与许可
+
+- [`x7780/immortalwrt-Actios`](https://github.com/x7780/immortalwrt-Actios)：项目结构、机型列表与参考配置来源。
+- [`xuxin1955/Actions`](https://github.com/xuxin1955/Actions)（提交 `88b9e0d`）：`overlay/msm89xx` 与 7.x 构建方案。
+- [`lkiuyu/immortalwrt`](https://github.com/lkiuyu/immortalwrt)、[`lkiuyu/openstick-feeds`](https://github.com/lkiuyu/openstick-feeds)：6.x 原生 msm89xx target 与 4G 相关包。
+- [`immortalwrt/immortalwrt`](https://github.com/immortalwrt/immortalwrt)、[`openwrt/openwrt`](https://github.com/openwrt/openwrt) 及所有 feed 维护者。
+
+本项目脚本与文档采用 MIT 许可（见 `LICENSE`）；`overlay/msm89xx` 及上游源码/补丁遵循其各自原始许可（主要为 GPL-2.0），详见 `overlay/msm89xx/PROVENANCE.md`。

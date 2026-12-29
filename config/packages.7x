@@ -1,0 +1,19 @@
+# 仅 7.3 / 7.4 分支启用的推荐软件包（对应 xuxin1955/openstick-feeds 与 apk 软件源）。
+# 如不需要某个包，把它加入 config/packages.remove 即可在 defconfig 后移除。
+luci-app-package-manager
+luci-i18n-package-manager-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-argon-config-zh-cn
+qmi-modem-410-init
+luci-app-simadmin
+gc
+rootfs-resizer
+luci-app-upnp
+luci-i18n-upnp-zh-cn
+miniupnpd-nftables
+
+# USB Gadget：RNDIS/NCM + ADB（主机侧 kmod-usb-net-* 不需要）
+android-tools-adbd
+kmod-usb-gadget-eth
+kmod-usb-gadget-ncm
+kmod-usb-gadget-functionfs

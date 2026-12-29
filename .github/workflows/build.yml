@@ -1,0 +1,305 @@
+name: Build ImmortalWrt for MSM8916
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '机型（对应 target profile openstick-<device>）'
+        required: true
+        type: choice
+        default: jz02v10
+        options:
+          - jz02v10
+          - ufi003
+          - ufi001c
+          - ufi001b
+          - ufi103s
+          - qrzl903
+          - w001
+          - uz801
+          - mf32
+          - mf601
+          - wf2
+          - sp970v11
+          - sp970v10
+      kernel_version:
+        description: 'Linux 内核版本（6.12/6.18 用 lkiuyu 原生源码；7.3/7.4 用官方源码 + msm89xx 覆盖层）'
+        required: true
+        type: choice
+        default: '7.3.11'
+        options:
+          - '7.3.11'
+          - '7.4'
+          - '6.18'
+          - '6.12'
+      kernel_override:
+        description: '可选：精确内核版本（仅 7.3.x/7.4.x，如 7.4.3；留空按上方预设）'
+        required: false
+        type: string
+        default: ''
+      extra_packages:
+        description: '可选：本次额外追加的软件包（逗号或空格分隔）'
+        required: false
+        type: string
+        default: ''
+      remove_packages:
+        description: '可选：本次额外移除的软件包（逗号或空格分隔）'
+        required: false
+        type: string
+        default: ''
+      upstream_ref:
+        description: '可选：上游 commit/branch/tag（留空使用 config/upstreams.conf 锁定值）'
+        required: false
+        type: string
+        default: ''
+      create_release:
+        description: '编译成功后创建 GitHub Release'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-msm8916-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  WORKSPACE: ${{ github.workspace }}
+  FORCE_UNSAFE_CONFIGURE: '1'
+
+jobs:
+  build:
+    name: ${{ inputs.device }} / Linux ${{ inputs.kernel_version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      TARGET_DEVICE: ${{ inputs.device }}
+      KERNEL_PRESET_INPUT: ${{ inputs.kernel_version }}
+      KERNEL_OVERRIDE_INPUT: ${{ inputs.kernel_override }}
+      EXTRA_PACKAGES_INPUT: ${{ inputs.extra_packages }}
+      REMOVE_PACKAGES_INPUT: ${{ inputs.remove_packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+          preinstalled-runtimes: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Validate helper scripts
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo -E apt-get -y update
+          grep -vE '^\s*(#|$)' scripts/apt-deps.txt \
+            | xargs -r sudo -E apt-get -y install --no-install-recommends
+          sudo timedatectl set-timezone "$TZ"
+          command -v mkbootimg
+          command -v img2simg
+          df -hT /
+
+      - name: Resolve Linux kernel version
+        run: |
+          set -euo pipefail
+          python3 scripts/resolve_kernel.py \
+            --preset "$KERNEL_PRESET_INPUT" \
+            --override "$KERNEL_OVERRIDE_INPUT" \
+            --presets config/kernels.json \
+            --out build/kernel.env
+          cat build/kernel.env >> "$GITHUB_ENV"
+
+      - name: Render first-boot initialization files
+        env:
+          INIT_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+          INIT_WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 scripts/render_init.py \
+            --config config/system.conf \
+            --out build/generated-files \
+            --env-file build/init.env \
+            --summary-file build/init-summary.txt
+          cat build/init.env >> "$GITHUB_ENV"
+
+      - name: Clone upstream and pin kernel
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          bash scripts/prepare_source.sh
+          cat build/meta/source.env >> "$GITHUB_ENV"
+
+      - name: Load feeds and install standalone plugins
+        run: |
+          set -euo pipefail
+          bash scripts/diy-part1.sh
+
+      - name: Update feeds
+        run: |
+          set -euo pipefail
+          cd openwrt
+          ./scripts/feeds update -a 2>&1 | tee ../build/feeds-update.log
+
+      - name: Remove conflicting packages from third-party feeds
+        run: |
+          set -euo pipefail
+          bash scripts/cleanup_feeds.sh
+
+      - name: Install feeds
+        run: |
+          set -euo pipefail
+          cd openwrt
+          ./scripts/feeds install -a -f 2>&1 | tee ../build/feeds-install.log
+
+      - name: Apply patches, base tweaks and overlay files
+        run: |
+          set -euo pipefail
+          bash scripts/diy-part2.sh
+
+      - name: Prepare .config (target and packages)
+        env:
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+          REMOVE_PACKAGES: ${{ inputs.remove_packages }}
+        run: |
+          set -euo pipefail
+          python3 scripts/configure_build.py prepare \
+            --workspace "$WORKSPACE" \
+            --device "$TARGET_DEVICE" \
+            --source "$KERNEL_SOURCE" \
+            --series "$KERNEL_SERIES"
+
+      - name: Run make defconfig
+        run: |
+          set -euo pipefail
+          cd openwrt
+          make defconfig 2>&1 | tee ../build/defconfig.log
+
+      - name: Verify package selection
+        run: |
+          set -euo pipefail
+          python3 scripts/configure_build.py verify --workspace "$WORKSPACE"
+
+      - name: Pre-download and verify kernel tarball
+        run: |
+          set -euo pipefail
+          mkdir -p openwrt/dl
+          major="${KERNEL_SERIES%%.*}"
+          url="https://cdn.kernel.org/pub/linux/kernel/v${major}.x/${KERNEL_TARBALL}"
+          if [ ! -s "openwrt/dl/${KERNEL_TARBALL}" ]; then
+            echo "下载 ${url}"
+            curl -fL --retry 3 --retry-delay 3 --connect-timeout 20 --max-time 600 \
+              -o "openwrt/dl/${KERNEL_TARBALL}" "$url"
+          fi
+          echo "${KERNEL_SHA256}  openwrt/dl/${KERNEL_TARBALL}" | sha256sum -c -
+
+      - name: Download package sources
+        run: |
+          set -euo pipefail
+          cd openwrt
+          make download -j"$(nproc)" -k V=s > ../build/download.log 2>&1 || true
+          grep -nE 'Download failed|ERROR|failed to download|Hash verification failed' ../build/download.log | tail -20 || true
+
+      - name: Compile firmware
+        id: compile
+        run: |
+          set -euo pipefail
+          cd openwrt
+          echo "开始编译: $(date '+%F %T')"
+          if make -j"$(nproc)" > ../build/compile.log 2>&1; then
+            echo "并行编译成功"
+          else
+            echo "::warning::并行编译失败，使用单线程 V=s 重试（可能较慢）"
+            if ! make -j1 V=s > ../build/compile-retry.log 2>&1; then
+              echo "::error::编译失败，错误摘要如下"
+              grep -nE 'make\[[0-9]+\]: \*\*\*|Error [0-9]+$|error:|fatal error:|No rule to make target' ../build/compile-retry.log | tail -40 || true
+              tail -n 100 ../build/compile-retry.log
+              exit 1
+            fi
+          fi
+          echo "编译完成: $(date '+%F %T')"
+          find bin/targets/msm89xx/msm8916 -maxdepth 1 -type f -printf '%s %f\n' | sort -k2
+
+      - name: Package firmware and metadata
+        id: package
+        run: |
+          set -euo pipefail
+          python3 scripts/package_firmware.py \
+            --workspace "$WORKSPACE" \
+            --bin-dir "$WORKSPACE/openwrt/bin/targets/msm89xx/msm8916" \
+            --out "$WORKSPACE/dist" \
+            --device "$TARGET_DEVICE" \
+            --kernel-version "$KERNEL_VERSION" \
+            --kernel-series "$KERNEL_SERIES" \
+            --kernel-source "$KERNEL_SOURCE" \
+            --kernel-preset "$KERNEL_PRESET"
+          tag="msm8916-${TARGET_DEVICE}-linux-${KERNEL_VERSION}-$(date +%Y%m%d-%H%M)"
+          name="ImmortalWrt MSM8916 ${TARGET_DEVICE} · Linux ${KERNEL_VERSION} · $(date +%Y-%m-%d)"
+          echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${name}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: immortalwrt-${{ inputs.device }}-linux-${{ env.KERNEL_VERSION }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release
+        if: ${{ success() && inputs.create_release }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.package.outputs.release_tag }}
+          name: ${{ steps.package.outputs.release_name }}
+          body_path: dist/release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## ImmortalWrt MSM8916 构建结果"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 机型 | \`${TARGET_DEVICE}\` |"
+            echo "| 内核 | \`${KERNEL_VERSION:-$KERNEL_PRESET_INPUT}\` (来源 \`${KERNEL_SOURCE:-unknown}\`) |"
+            echo "| 上游提交 | \`${UPSTREAM_COMMIT:-unknown}\` |"
+            echo "| 产物 | \`dist/\`（Actions Artifacts；若启用 Release 也会发布） |"
+            echo ""
+            if [ -f build/init-summary.txt ]; then
+              echo "### 初始化配置（不含密码）"
+              echo '```text'
+              cat build/init-summary.txt
+              echo '```'
+            fi
+            if [ -d dist ]; then
+              echo "### 产物清单"
+              echo '```text'
+              ls -lh dist
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
