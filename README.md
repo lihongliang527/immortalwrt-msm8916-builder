@@ -11,6 +11,7 @@
 - **第三方插件入口**：可在 `config/feeds-7x.conf` / `feeds-6x.conf` 启用第三方 feed（如 small-package、iStore），也可用 `config/plugins.conf` 直接克隆独立插件仓库。
 - **首启自动初始化**：编译前由 `config/system.conf` 生成首启脚本，自动设置 **Web 管理地址、root 登录密码、Wi-Fi 名称/密码、DNS、时区、UPnP** 等。
 - **产物完整**：Actions Artifacts 与 GitHub Release 同时提供固件镜像、EDL/9008 镜像包、构建信息与 SHA256 校验；7.x 额外提供 `sysupgrade.bin` 系统内升级包。
+- **上游自动维护**：`maintenance.yml` 每周检查官方 ImmortalWrt、lkiuyu、覆盖层来源与内核更新；验证通过后自动创建 PR，不直接改 `main`。
 
 ## 支持的内核与机型
 
@@ -166,11 +167,14 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 
 ```text
 .
-├── .github/workflows/build.yml       # 唯一的云编译 workflow（手动触发、产物上传、Release）
+├── .github/workflows/
+│   ├── build.yml                     # 云编译 workflow（手动触发、产物上传、Release）
+│   └── maintenance.yml               # 每周检查上游更新、验证后创建 PR
 ├── config/
 │   ├── system.conf                   # ★ 管理地址 / root 密码 / Wi-Fi / DNS / 时区
 │   ├── kernels.json                  # 内核预设、来源与 SHA256
 │   ├── upstreams.conf                # 上游仓库地址与锁定提交
+│   ├── overlay.conf                  # 7.x 覆盖层来源仓库与锁定提交
 │   ├── seed-7x.conf                  # 7.x 精简种子配置（@DEVICE@ 占位）
 │   ├── baseline-6x.config            # 6.x 参考基线配置（自动切换机型块）
 │   ├── packages.base                 # 所有分支共用基础包
@@ -189,6 +193,9 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── cleanup_feeds.sh              # 清理第三方 feed 冲突基础包
 │   ├── diy-part2.sh                  # 核心补丁、系统默认值、合并覆盖层
 │   ├── configure_build.py            # 生成/校验 .config（机型 + 包增删）
+│   ├── check_upstreams.py            # 维护流程：检查上游/内核/覆盖层更新
+│   ├── apply_updates.py              # 维护流程：更新锁定配置并同步覆盖层
+│   ├── validate_combo.sh             # 维护流程：单组合 feeds/补丁/defconfig 校验
 │   ├── package_firmware.py           # 收集产物、EDL 镜像打包、校验与发布说明
 │   ├── install_plugins.py            # plugins.conf 解析与克隆
 │   ├── normalize-crlf.py             # Windows CRLF -> LF 规范化
@@ -214,6 +221,31 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 8. 预下载并校验内核源码包哈希，下载其余软件包源码。
 9. 并行编译（失败时自动单线程 `V=s` 重试一次并输出错误摘要）。
 10. 整理产物、生成 EDL 镜像包与校验文件，上传 Actions Artifact，按开关创建 Release。
+
+## 自动维护（maintenance.yml）
+
+仓库内置 `.github/workflows/maintenance.yml`，用于跟踪上游变化并生成可审核的更新 PR：
+
+- **触发方式**：每周一 02:00（北京时间）自动运行；也可在 **Actions → Maintain upstream pins → Run workflow** 手动运行，勾选 `dry_run` 时只输出检查报告，不改仓库。
+- **检查范围**：
+
+| 项目 | 来源 | 自动处理 |
+| --- | --- | --- |
+| 7.x 上游 | `immortalwrt/immortalwrt` master | 更新 `config/upstreams.conf` 的 `OFFICIAL_REF` |
+| 6.x 上游 | `lkiuyu/immortalwrt` master | 更新 `LKIUYU_REF`，并读取其 `kernel-6.18` / `kernel-6.12` 更新 `kernels.json` |
+| 7.x 覆盖层 | `xuxin1955/Actions` main | 同步 `scripts/msm89xx/{target,package,toolchain,patches}` 到 `overlay/msm89xx/`，更新 `config/overlay.conf` 与 `PROVENANCE.md` |
+| Linux 7.4 | kernel.org `sha256sums.asc` | 更新 `kernels.json` 中 7.4 的版本与 SHA256（`track: true` 保持不变） |
+| Linux 7.3.11 | 固定实机验收版本 | **不自动升级**，需人工验证后修改 `kernels.json` 与 workflow 选项 |
+| feeds 软件包 | packages / luci / openstick 等 | 编译时始终拉取分支最新，不在维护流程中锁 commit |
+
+- **验证与落地流程**：
+  1. 在独立分支应用更新并运行全部单元测试；
+  2. 校验 `jz02v10 + 7.3.11`（feeds、补丁、`defconfig`、包校验、内核补丁 `prepare`）；
+  3. 校验 `jz02v10 + 7.4`（feeds、补丁、`defconfig`、包校验）；
+  4. 校验 `jz02v10 + 6.18`（feeds、`defconfig`、包校验）；
+  5. 全部通过后推送 `auto/upstream-maintenance-<日期>-<run>` 分支并创建 PR；任一步失败则创建 Issue 并保留 Actions 日志，**不会修改 `main`**。
+- **合并前建议**：维护流程只做配置/补丁级验证，**不执行完整固件编译**。合并 PR 前请手动触发一次 **Build ImmortalWrt for MSM8916**（默认 `jz02v10 + 7.3.11`）确认产物；需要更严格门禁时，可在仓库分支保护中要求该构建通过。
+- **回滚**：维护 PR 与普通提交一样，可通过 `git revert` 恢复旧锁定值。
 
 ## 获取编译产物
 
@@ -260,6 +292,7 @@ uci show dhcp.@dnsmasq[0]
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。
 - **构建时长**：约 1.5–2 小时；GitHub 单 job 上限 6 小时，超时会失败。免费额度有限，请按需编译。
 - **Release 权限**：若创建 Release 时报 403 / `Resource not accessible by integration`，请到仓库 **Settings → Actions → General → Workflow permissions** 允许 `Read and write permissions`；Artifacts 在 Release 之前的步骤已上传。
+- **自动维护 PR 权限**：`maintenance.yml` 需要创建分支、Issue 与 PR。若 PR 步骤报 “GitHub Actions is not permitted to create or approve pull requests”，请在 **Settings → Actions → General → Workflow permissions** 同时勾选 **Allow GitHub Actions to create and approve pull requests**；否则更新分支仍会推送，但需要手动开 PR。
 - **刷机风险**：刷机有变砖风险；请先备份原厂全盘与关键分区，刷写过程不要断电。
 
 ## 本地自测（可选）
@@ -270,7 +303,7 @@ uci show dhcp.@dnsmasq[0]
 python3 -m unittest discover -s tests -v
 ```
 
-测试覆盖：首启脚本渲染与转义、非法配置拒绝、内核预设/精确版本解析、7.x 与 6.x 配置生成与包校验、产物打包与 512 字节对齐、独立插件安装。
+测试覆盖：首启脚本渲染与转义、非法配置拒绝、内核预设/精确版本解析、7.x 与 6.x 配置生成与包校验、产物打包与 512 字节对齐、独立插件安装、上游更新检查与覆盖层同步。
 
 ## 致谢与许可
 

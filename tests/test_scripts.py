@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -316,6 +318,126 @@ class PluginParserTests(unittest.TestCase):
             conf.write_text("bad name|https://example.invalid/x.git||\n", encoding="utf-8")
             res = run_py("install_plugins.py", "--config", str(conf), "--dest", str(dest), "--work-dir", str(root / "work"))
             self.assertNotEqual(res.returncode, 0)
+
+
+class MaintenanceTests(unittest.TestCase):
+    def _copy_config(self, ws: Path) -> None:
+        shutil.copytree(REPO / "config", ws / "config")
+        (ws / "overlay/msm89xx").mkdir(parents=True)
+        (ws / "overlay/msm89xx/PROVENANCE.md").write_text(
+            "# 来源\n\n- 来源提交：`" + "0" * 40 + "`（2026-01-01）\n", encoding="utf-8")
+
+    def test_parse_kernel_meta_and_build_plan(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        import check_upstreams  # type: ignore
+
+        self.assertEqual(
+            check_upstreams.parse_kernel_meta("LINUX_VERSION-6.18 = .35\nLINUX_KERNEL_HASH-6.18.35 = " + "a" * 64 + "\n", "6.18"),
+            ("6.18.35", "a" * 64),
+        )
+        self.assertEqual(
+            check_upstreams.parse_kernel_meta("LINUX_VERSION-6.18 = \nLINUX_KERNEL_HASH-6.18 = " + "b" * 64 + "\n", "6.18"),
+            ("6.18", "b" * 64),
+        )
+        sums = check_upstreams.parse_sums(
+            "cc" * 32 + "  linux-7.4.3.tar.xz\n" + "dd" * 32 + "  linux-7.4.tar.xz\n")
+        self.assertEqual(check_upstreams.latest_74(sums), ("7.4.3", "cc" * 32))
+
+        current = {
+            "OFFICIAL_REPO": "https://example.invalid/o.git", "OFFICIAL_REF": "1" * 40,
+            "LKIUYU_REPO": "https://example.invalid/l.git", "LKIUYU_REF": "2" * 40,
+            "OVERLAY_REPO": "https://example.invalid/a.git", "OVERLAY_REF": "3" * 40,
+            "KERNELS": {
+                "7.4": {"version": "7.4", "sha256": "d" * 64},
+                "6.18": {"version": "6.18.35", "sha256": "a" * 64},
+                "6.12": {"version": "6.12.93", "sha256": "e" * 64},
+            },
+        }
+        plan = check_upstreams.build_plan(
+            current, "9" * 40, "2" * 40, "3" * 40,
+            ("7.4.3", "c" * 64), ("6.18.36", "f" * 64), ("6.12.93", "e" * 64))
+        self.assertTrue(plan["has_updates"])
+        self.assertTrue(plan["official"]["changed"])
+        self.assertFalse(plan["lkiuyu"]["changed"])
+        self.assertTrue(plan["kernels"]["7.4"]["changed"])
+        self.assertTrue(plan["kernels"]["6.18"]["changed"])
+        self.assertFalse(plan["kernels"]["6.12"]["changed"])
+        summary = check_upstreams.render_summary(plan)
+        self.assertIn("🔄 有更新", summary)
+        self.assertIn("Linux 7.4", summary)
+
+    def test_run_check_with_injected_fetchers(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        import check_upstreams  # type: ignore
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            self._copy_config(ws)
+            sha_map = {
+                ("https://github.com/immortalwrt/immortalwrt.git", "refs/heads/master"): "a" * 40,
+                ("https://github.com/lkiuyu/immortalwrt.git", "refs/heads/master"): "b" * 40,
+                ("https://github.com/xuxin1955/Actions.git", "refs/heads/main"): "c" * 40,
+            }
+            def fake_ls(repo: str, ref: str) -> str:
+                return sha_map[(repo, ref)]
+            def fake_fetch(url: str) -> str:
+                if url.endswith("sha256sums.asc"):
+                    return "d" * 64 + "  linux-7.4.2.tar.xz\n"
+                if url.endswith("kernel-6.18"):
+                    return "LINUX_VERSION-6.18 = .40\nLINUX_KERNEL_HASH-6.18.40 = " + "e" * 64 + "\n"
+                if url.endswith("kernel-6.12"):
+                    return "LINUX_VERSION-6.12 = .93\nLINUX_KERNEL_HASH-6.12.93 = 492648a87c0b69c5ac7f43be64792b9000e3439550d4e82e4a14710c49094fa3\n"
+                raise AssertionError(url)
+            plan = check_upstreams.run_check(ws, sums_url="https://example.invalid/sha256sums.asc",
+                                             fetch_text_fn=fake_fetch, ls_remote_fn=fake_ls)
+            self.assertTrue(plan["has_updates"])
+            self.assertEqual(plan["kernels"]["7.4"]["latest"], "7.4.2")
+            self.assertEqual(plan["kernels"]["6.18"]["latest"], "6.18.40")
+            self.assertFalse(plan["kernels"]["6.12"]["changed"])
+
+    def test_apply_plan_updates_configs_and_overlay(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        import apply_updates  # type: ignore
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            self._copy_config(ws)
+            new_sha = "c" * 40
+            # Build a fake upstream archive with CRLF content.
+            archive = ws / "overlay.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                def add(name: str, content: bytes) -> None:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(content)
+                    tf.addfile(info, io.BytesIO(content))
+                add(f"Actions-{new_sha}/scripts/msm89xx/target/linux/msm89xx/Makefile", b"KERNEL_PATCHVER:=7.4\r\n")
+                add(f"Actions-{new_sha}/scripts/msm89xx/patches/001-test.patch", b"--- a/x\r\n+++ b/x\r\n")
+                add(f"Actions-{new_sha}/scripts/msm89xx/feeds.conf.default", b"ignored\n")
+                add(f"Actions-{new_sha}/README.md", b"ignored\n")
+            plan = {
+                "has_updates": True,
+                "official": {"repo": "https://example.invalid/o.git", "current": "1" * 40, "latest": "2" * 40, "changed": True},
+                "lkiuyu": {"repo": "https://example.invalid/l.git", "current": "3" * 40, "latest": "4" * 40, "changed": True},
+                "overlay": {"repo": "https://example.invalid/a.git", "current": "5" * 40, "latest": new_sha, "changed": True},
+                "kernels": {
+                    "7.4": {"current": "7.4", "latest": "7.4.2", "sha256": "d" * 64, "changed": True},
+                    "6.18": {"current": "6.18.35", "latest": "6.18.40", "sha256": "e" * 64, "changed": True},
+                    "6.12": {"current": "6.12.93", "latest": "6.12.93", "sha256": "f" * 64, "changed": False},
+                },
+            }
+            apply_updates.apply_plan(ws, plan, archive_path=archive)
+            upstreams = (ws / "config/upstreams.conf").read_text(encoding="utf-8")
+            self.assertIn("OFFICIAL_REF=" + "2" * 40, upstreams)
+            self.assertIn("LKIUYU_REF=" + "4" * 40, upstreams)
+            self.assertIn("OVERLAY_REF=" + new_sha, (ws / "config/overlay.conf").read_text(encoding="utf-8"))
+            kernels = json.loads((ws / "config/kernels.json").read_text(encoding="utf-8"))
+            self.assertEqual(kernels["7.4"]["version"], "7.4.2")
+            self.assertEqual(kernels["6.18"]["version"], "6.18.40")
+            self.assertEqual(kernels["6.12"]["version"], "6.12.93")
+            self.assertEqual((ws / "overlay/msm89xx/target/linux/msm89xx/Makefile").read_bytes(), b"KERNEL_PATCHVER:=7.4\n")
+            self.assertTrue((ws / "overlay/msm89xx/patches/001-test.patch").is_file())
+            self.assertFalse((ws / "overlay/msm89xx/feeds.conf.default").exists())
+            self.assertIn(new_sha, (ws / "overlay/msm89xx/PROVENANCE.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

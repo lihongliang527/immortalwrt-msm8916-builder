@@ -1,0 +1,159 @@
+name: Maintain upstream pins
+
+on:
+  schedule:
+    # 每周一 02:00（北京时间，UTC 周日 18:00）检查上游更新
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只检查并输出报告，不应用更新、不创建 PR'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: maintain-upstream-pins
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  WORKSPACE: ${{ github.workspace }}
+  FORCE_UNSAFE_CONFIGURE: '1'
+
+jobs:
+  maintain:
+    name: Check and validate upstream updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+          preinstalled-runtimes: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo -E apt-get -y update
+          grep -vE '^\s*(#|$)' scripts/apt-deps.txt \
+            | xargs -r sudo -E apt-get -y install --no-install-recommends
+          sudo timedatectl set-timezone "$TZ"
+          df -hT /
+
+      - name: Check upstream updates
+        run: |
+          set -euo pipefail
+          python3 scripts/check_upstreams.py \
+            --plan build/updates/plan.json \
+            --summary build/updates/summary.md \
+            --env-out build/updates/updates.env
+          cat build/updates/updates.env >> "$GITHUB_ENV"
+
+      - name: Append update summary
+        if: always()
+        run: |
+          if [ -f build/updates/summary.md ]; then
+            cat build/updates/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "${HAS_UPDATES:-false}" = "true" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**dry_run 模式：仅检查，未应用更新。**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Apply updates and run unit tests
+        if: ${{ env.HAS_UPDATES == 'true' && inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_updates.py --plan build/updates/plan.json
+          python3 -m unittest discover -s tests -v
+
+      - name: Validate updated configuration
+        id: validate
+        if: ${{ env.HAS_UPDATES == 'true' && inputs.dry_run != true }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          # 7.x 官方源码 + 覆盖层：defconfig、包校验，并实际下载内核执行补丁 prepare
+          VALIDATE_KERNEL=1 bash scripts/validate_combo.sh jz02v10 7.3.11
+          # 7.4 内核元数据跟随 kernel.org 最新
+          bash scripts/validate_combo.sh jz02v10 7.4
+          # 6.x lkiuyu 原生 target + 更新后的 6.18 内核元数据
+          bash scripts/validate_combo.sh jz02v10 6.18
+
+      - name: Commit, push and open pull request
+        if: ${{ env.HAS_UPDATES == 'true' && inputs.dry_run != true && steps.validate.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "没有文件变更，跳过提交"
+            exit 0
+          fi
+          branch="auto/upstream-maintenance-$(date +%Y%m%d)-${GITHUB_RUN_NUMBER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add config overlay
+          git commit -m "chore: refresh upstream pins, kernels and overlay"
+          git push -u origin "$branch"
+          {
+            echo "## 自动维护：上游更新候选"
+            echo ""
+            cat build/updates/summary.md
+            echo ""
+            echo "### 已执行验证"
+            echo ""
+            echo "- 单元测试通过"
+            echo "- \`jz02v10 + 7.3.11\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、包校验、内核补丁 \`prepare\` 通过"
+            echo "- \`jz02v10 + 7.4\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、包校验通过"
+            echo "- \`jz02v10 + 6.18\`：feeds 更新、\`make defconfig\`、包校验通过"
+            echo ""
+            echo "> 本流程未执行完整固件编译，也未做实机启动验证。合并前建议手动触发 **Build ImmortalWrt for MSM8916** 验证产物。"
+          } > build/updates/pr-body.md
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "chore: upstream maintenance $(date +%F)" \
+            --body-file build/updates/pr-body.md
+
+      - name: Report maintenance failure
+        if: ${{ failure() && env.HAS_UPDATES == 'true' && inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            echo "自动维护候选更新未通过应用/测试/验证或 PR 创建失败，因此没有完成自动 PR。"
+            echo ""
+            echo "- 运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            if [ -f build/updates/summary.md ]; then cat build/updates/summary.md; fi
+          } > build/updates/failure.md
+          gh issue create \
+            --title "chore: upstream maintenance failed ($(date +%F))" \
+            --body-file build/updates/failure.md || true
+          exit 1
