@@ -2,10 +2,6 @@
 /build/
 /dist/
 /openwrt/
-/lkiuyu/
-/ref-upstream/
-/tmp-lkiuyu/
-/clone-*.log
 
 # Python
 __pycache__/
