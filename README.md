@@ -259,6 +259,7 @@ uci show dhcp.@dnsmasq[0]
 - **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。
 - **构建时长**：约 1.5–2 小时；GitHub 单 job 上限 6 小时，超时会失败。免费额度有限，请按需编译。
+- **Release 权限**：若创建 Release 时报 403 / `Resource not accessible by integration`，请到仓库 **Settings → Actions → General → Workflow permissions** 允许 `Read and write permissions`；Artifacts 在 Release 之前的步骤已上传。
 - **刷机风险**：刷机有变砖风险；请先备份原厂全盘与关键分区，刷写过程不要断电。
 
 ## 本地自测（可选）
