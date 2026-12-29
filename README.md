@@ -274,9 +274,22 @@ python3 -m unittest discover -s tests -v
 
 ## 致谢与许可
 
-- [`x7780/immortalwrt-Actios`](https://github.com/x7780/immortalwrt-Actios)：项目结构、机型列表与参考配置来源。
-- [`xuxin1955/Actions`](https://github.com/xuxin1955/Actions)（提交 `88b9e0d`）：`overlay/msm89xx` 与 7.x 构建方案。
-- [`lkiuyu/immortalwrt`](https://github.com/lkiuyu/immortalwrt)、[`lkiuyu/openstick-feeds`](https://github.com/lkiuyu/openstick-feeds)：6.x 原生 msm89xx target 与 4G 相关包。
-- [`immortalwrt/immortalwrt`](https://github.com/immortalwrt/immortalwrt)、[`openwrt/openwrt`](https://github.com/openwrt/openwrt) 及所有 feed 维护者。
+本项目的云编译流程、msm89xx 覆盖层与 6.x 原生 target 均建立在开源社区的工作之上。**特别感谢以下仓库的作者与维护者**（排名不分先后）：
+
+| 仓库 | 本项目引用/参考的内容 |
+| --- | --- |
+| [`x7780/immortalwrt-Actios`](https://github.com/x7780/immortalwrt-Actios) | 项目结构（`config/`、`diy-part*.sh`、`files/`、Actions 工作流）、13 款机型列表、6.x 参考基线配置与一键刷机包组织方式 |
+| [`xuxin1955/Actions`](https://github.com/xuxin1955/Actions)（提交 `88b9e0d`） | `overlay/msm89xx`（target / package / toolchain / 补丁）与 7.3/7.4 内核构建方案 |
+| [`xuxin1955/openstick-feeds`](https://github.com/xuxin1955/openstick-feeds) | 7.x 使用的 `openstick` feed（SimAdmin、qmi-modem-410-init、gc、rootfs-resizer 等 4G/USB 相关包） |
+| [`lkiuyu/immortalwrt`](https://github.com/lkiuyu/immortalwrt) | 6.12 / 6.18 原生包含 msm89xx target 的 ImmortalWrt 源码 |
+| [`lkiuyu/openstick-feeds`](https://github.com/lkiuyu/openstick-feeds) | 6.x 使用的 `openstick` feed 与 4G 模组初始化包 |
+| [`xuxin1955/depend_ubuntu2204_openwrt`](https://github.com/xuxin1955/depend_ubuntu2204_openwrt) | Ubuntu 编译依赖清单参考（`scripts/apt-deps.txt`） |
+| [`immortalwrt/immortalwrt`](https://github.com/immortalwrt/immortalwrt)、[`immortalwrt/packages`](https://github.com/immortalwrt/packages)、[`immortalwrt/luci`](https://github.com/immortalwrt/luci) | 7.x 上游源码、软件包与 LuCI 源码 |
+| [`openwrt/openwrt`](https://github.com/openwrt/openwrt) 及 `routing`、`telephony`、`video` feeds | 通用构建系统与可选软件包来源 |
+| [`linkease/istore`](https://github.com/linkease/istore) | 7.x 默认启用的第三方应用商店 feed（可选） |
+| [`kenzok8/small-package`](https://github.com/kenzok8/small-package) | 说明中给出的第三方插件合集示例（默认注释，可选启用） |
+| [`vernesong/OpenClash`](https://github.com/vernesong/OpenClash) | `config/plugins.conf` 中独立插件引入示例（默认注释，可选启用） |
+
+同时也感谢 OpenWrt / ImmortalWrt 社区中所有提交驱动、设备树、补丁与软件包的贡献者。若本项目的内容或文档有疏漏，欢迎通过 Issue / Pull Request 指正。
 
 本项目脚本与文档采用 MIT 许可（见 `LICENSE`）；`overlay/msm89xx` 及上游源码/补丁遵循其各自原始许可（主要为 GPL-2.0），详见 `overlay/msm89xx/PROVENANCE.md`。
