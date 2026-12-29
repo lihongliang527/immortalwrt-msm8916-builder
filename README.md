@@ -51,6 +51,8 @@
 4. 等待编译完成（通常约 1.5–2 小时，包越多越慢；单任务上限 6 小时）。
 5. 在 **Actions → 本次运行页面 → Artifacts** 下载 `immortalwrt-<device>-linux-<kernel>`；若开启了 Release，也可在 **Releases** 页面下载。
 
+> **并行编译**：并发组按“机型 + 内核”拆分，不同 `device` / `kernel_version` 组合可以同时运行；相同组合仍串行，避免 Release tag 与产物冲突。实际并发数受 GitHub 套餐的并发 job 上限约束，同时运行多个编译会成倍消耗 Actions 分钟数（公开仓库标准 runner 免费）。
+
 也可以用 GitHub CLI 触发：
 
 ```bash

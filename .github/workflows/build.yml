@@ -59,7 +59,8 @@ on:
         default: true
 
 concurrency:
-  group: build-msm8916-${{ github.ref }}
+  # 不同“机型 + 内核”可并行；相同组合仍串行，避免 Release tag / 产物冲突
+  group: build-msm8916-${{ github.ref }}-${{ github.event.inputs.device }}-${{ github.event.inputs.kernel_version }}
   cancel-in-progress: false
 
 env:
