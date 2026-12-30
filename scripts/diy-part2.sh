@@ -30,11 +30,6 @@ if [ -f package/base-files/files/bin/config_generate ]; then
   sed -i "s/192\.168\.1\.1/${LAN_IP}/g" package/base-files/files/bin/config_generate
 fi
 
-if [ -f feeds/luci/themes/luci-theme-argon/root/etc/config/argon ]; then
-  sed -i "s/option online_wallpaper 'none'/option online_wallpaper 'bing'/" \
-    feeds/luci/themes/luci-theme-argon/root/etc/config/argon
-fi
-
 if [ -f package/network/services/dropbear/files/dropbear.config ]; then
   sed -i '/option DirectInterface/d' package/network/services/dropbear/files/dropbear.config || true
 fi

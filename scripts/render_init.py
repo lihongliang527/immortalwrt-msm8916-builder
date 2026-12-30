@@ -212,10 +212,11 @@ uci set system.@system[0].timezone={q(cfg['TIMEZONE'])}
 # 后台登录密码（root，同时用于 LuCI 与 SSH）
 printf '%s\\n%s\\n' {pw} {pw} | passwd root >/dev/null 2>&1 || true
 
-# LuCI 语言与 Argon 主题
+# LuCI 语言与 7Dollar 主题
 uci set luci.main.lang={q(cfg['LUCI_LANG'])}
-if [ -d /www/luci-static/argon ]; then
-  uci set luci.main.mediaurlbase='/luci-static/argon'
+if [ -d /www/luci-static/7dollar ]; then
+  uci set luci.main.mediaurlbase='/luci-static/7dollar'
+  uci -q set luci.themes.7Dollar='/luci-static/7dollar'
 fi
 
 # Web 后台管理地址（LAN）与 DHCP 地址池

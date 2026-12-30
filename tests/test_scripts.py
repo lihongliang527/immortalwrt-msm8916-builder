@@ -51,6 +51,9 @@ class RenderInitTests(unittest.TestCase):
             self.assertIn("uci add_list dhcp.@dnsmasq[0].server='223.5.5.5'", init)
             self.assertIn("uci add_list dhcp.@dnsmasq[0].server='119.29.29.29'", init)
             self.assertIn("uci set dhcp.@dnsmasq[0].noresolv='1'", init)
+            self.assertIn("uci set luci.main.mediaurlbase='/luci-static/7dollar'", init)
+            self.assertIn("uci -q set luci.themes.7Dollar='/luci-static/7dollar'", init)
+            self.assertNotIn("luci-static/argon", init)
             self.assertIn("touch /etc/custom-wifi.pending", init)
             self.assertIn("uci set wireless.$sec.ssid='ImmortalWrt'", wifi)
             self.assertIn("uci set wireless.$sec.key='ChangeMe_WiFi_2026'", wifi)
@@ -168,19 +171,21 @@ class ConfigureBuildTests(unittest.TestCase):
             ws = self._workspace(td)
             res = run_py("configure_build.py", "prepare", "--workspace", str(ws), "--device", "ufi003",
                          "--source", "official", "--series", "7.3",
-                         "--extra-packages", "luci-app-ttyd, luci-app-argon-config",
+                         "--extra-packages", "luci-app-ttyd, luci-app-wol",
                          "--remove-packages", "luci-app-upnp")
             self.assertEqual(res.returncode, 0, res.stderr)
             cfg = (ws / "openwrt/.config").read_text(encoding="utf-8")
             self.assertIn("CONFIG_TARGET_msm89xx_msm8916_DEVICE_openstick-ufi003=y", cfg)
             self.assertNotIn("@DEVICE@", cfg)
             self.assertIn("CONFIG_PACKAGE_luci-app-ttyd=y", cfg)
+            self.assertIn("CONFIG_PACKAGE_luci-theme-7dollar=y", cfg)
+            self.assertIn("# CONFIG_PACKAGE_luci-theme-argon is not set", cfg)
             self.assertIn("CONFIG_PACKAGE_luci-app-simadmin=y", cfg)
             self.assertIn("# CONFIG_PACKAGE_luci-app-upnp is not set", cfg)
             self.assertIn("# CONFIG_DEFAULT_luci-app-upnp is not set", cfg)
             self.assertIn("# CONFIG_PACKAGE_kmod-fs-f2fs is not set", cfg)
             requested = json.loads((ws / "build/meta/requested-packages.json").read_text(encoding="utf-8"))
-            self.assertEqual(requested["explicit_add"], ["luci-app-ttyd", "luci-app-argon-config"])
+            self.assertEqual(requested["explicit_add"], ["luci-app-ttyd", "luci-app-wol"])
             self.assertIn("luci-app-upnp", requested["remove"])
             # make defconfig writes the resolved profile back into .config.
             cfg_path = ws / "openwrt/.config"
@@ -208,7 +213,11 @@ class ConfigureBuildTests(unittest.TestCase):
             self.assertIn("CONFIG_LINUX_6_18=y", cfg)
             self.assertNotIn("CONFIG_LINUX_6_12=y", cfg)
             self.assertIn("CONFIG_PACKAGE_luci-app-ttyd=y", cfg)
-            self.assertIn("CONFIG_PACKAGE_luci-theme-argon=y", cfg)
+            self.assertIn("CONFIG_PACKAGE_luci-theme-7dollar=y", cfg)
+            self.assertIn("# CONFIG_PACKAGE_luci-theme-argon is not set", cfg)
+            self.assertIn("# CONFIG_PACKAGE_luci-theme-bootstrap is not set", cfg)
+            self.assertIn("# CONFIG_PACKAGE_luci is not set", cfg)
+            self.assertIn("# CONFIG_PACKAGE_luci-light is not set", cfg)
             res = run_py("configure_build.py", "verify", "--workspace", str(ws))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -369,11 +378,18 @@ class PackageFirmwareTests(unittest.TestCase):
 class DefaultConfigTests(unittest.TestCase):
     def test_default_packages_include_bbr_ttyd_and_6x_ipv6(self) -> None:
         base = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.base").read_text(encoding="utf-8").splitlines()]
-        for pkg in ("kmod-tcp-bbr", "kmod-sched", "luci-app-ttyd"):
+        for pkg in ("kmod-tcp-bbr", "kmod-sched", "luci-app-ttyd", "luci-theme-7dollar"):
             self.assertIn(pkg, base)
+        self.assertNotIn("luci-theme-argon", base)
+        self.assertNotIn("luci", base)
+        pkgs7 = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.7x").read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("luci-i18n-argon-config-zh-cn", pkgs7)
         pkgs6 = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.6x").read_text(encoding="utf-8").splitlines()]
         for pkg in ("odhcp6c", "odhcpd-ipv6only"):
             self.assertIn(pkg, pkgs6)
+        removes = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.remove").read_text(encoding="utf-8").splitlines()]
+        for pkg in ("luci", "luci-light", "luci-theme-argon", "luci-theme-bootstrap", "default-settings"):
+            self.assertIn(pkg, removes)
         sysctl = (REPO / "files/etc/sysctl.d/99-bbr.conf").read_text(encoding="utf-8")
         self.assertIn("net.core.default_qdisc=fq", sysctl)
         self.assertIn("net.ipv4.tcp_congestion_control=bbr", sysctl)
@@ -395,6 +411,8 @@ class PluginParserTests(unittest.TestCase):
             import install_plugins  # type: ignore
 
             install_plugins.parse_plugins(REPO / "config" / name)
+        plugins_all = install_plugins.parse_plugins(REPO / "config/plugins.conf")
+        self.assertIn("luci-theme-7dollar", [p["name"] for p in plugins_all])
         plugins = install_plugins.parse_plugins(REPO / "config/plugins-6x.conf")
         self.assertEqual([p["name"] for p in plugins], ["luci-app-simadmin"])
         self.assertEqual(plugins[0]["subdir"], "utils/luci-app-simadmin")

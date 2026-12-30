@@ -97,7 +97,7 @@ gh workflow run build.yml \
 **首启行为**
 
 - `scripts/render_init.py` 读取 `config/system.conf`，生成：
-  - `files/etc/uci-defaults/99-custom-init`：首次启动写入主机名、时区、root 密码、LAN IP、DHCP 地址池（自动避开管理 IP）、dnsmasq DNS（`noresolv=1`）、LuCI 语言/Argon 主题、UPnP 外部区域等；
+  - `files/etc/uci-defaults/99-custom-init`：首次启动写入主机名、时区、root 密码、LAN IP、DHCP 地址池（自动避开管理 IP）、dnsmasq DNS（`noresolv=1`）、LuCI 语言/7Dollar 主题、UPnP 外部区域等；
   - `files/etc/hotplug.d/ieee80211/20-custom-wifi`：wcn36xx 的 `radio0` 在开机约 50 秒后才注册，该脚本在 `10-wifi-detect` 之后**一次性**写入 Wi-Fi 国家、信道、HT 模式、SSID、WPA2 密码并重载网络。
 - Wi-Fi 默认值只在首次启动应用一次（通过 `/etc/custom-wifi.pending` 标记）；之后在 LuCI 中修改 Wi-Fi 配置不会被开机覆盖。
 - 若 DNS 使用 `noresolv=1` 后需要让上游 DNS 参与解析，可在设备上执行 `uci delete dhcp.@dnsmasq[0].noresolv && uci commit dhcp && /etc/init.d/dnsmasq restart`。
@@ -106,28 +106,29 @@ gh workflow run build.yml \
 
 默认配置（不修改任何 `packages.add` / `extra_packages`）的固件包含三层软件包：**显式根包**（`config/packages.base` + 对应分支的 `packages.7x` / `packages.6x`）、**自动补齐的传递依赖**（库、LuCI 组件、kmod 等）以及 **target/内核基础包**。
 
-**7.x（7.3.11 / 7.4）显式根包（25 个）**
+**7.x（7.3.11 / 7.4）显式根包（30 个）**
 
 | 分类 | 软件包 | 作用 |
 | --- | --- | --- |
-| Web 管理 | `luci`、`luci-app-firewall`、`luci-theme-argon`、`luci-i18n-base-zh-cn`、`luci-app-package-manager`、`luci-i18n-package-manager-zh-cn`、`luci-i18n-firewall-zh-cn`、`luci-i18n-argon-config-zh-cn` | 中文 LuCI、Argon 主题与配置、防火墙页面、在线软件包管理 |
+| Web 管理 | `luci-base`、`luci-mod-admin-full`、`luci-proto-ppp`、`luci-proto-ipv6`、`luci-app-firewall`、`luci-app-package-manager`、`luci-i18n-base-zh-cn`、`luci-i18n-package-manager-zh-cn`、`luci-i18n-firewall-zh-cn`、`uhttpd`、`uhttpd-mod-ubus`、`rpcd-mod-rrdns` | 中文 LuCI、防火墙页面、在线软件包管理、Web 服务（不选 `luci` 元包，避免 `luci-light` 强制拉回 bootstrap 主题） |
+| LuCI 主题 | `luci-theme-7dollar` | **默认且唯一的主题**（来自 `itsmaiGe/luci-theme-7dollar`） |
 | 4G 模组 | `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init` | 识别与拨号管理 4G 模组，QMI 工具，410 模组启动初始化/APN 激活 |
 | 短信/VoLTE | `luci-app-simadmin` | SimAdmin 控制台：短信收发、VoLTE、通话、eSIM、通知转发 |
 | 网络 | `luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables` | UPnP IGD（nftables 版）与页面 |
 | USB/调试/存储 | `android-tools-adbd`、`kmod-usb-gadget-eth`、`kmod-usb-gadget-ncm`、`kmod-usb-gadget-functionfs`、`gc`、`rootfs-resizer` | USB 网卡（RNDIS/NCM）、ADB 调试、USB Gadget、分区扩容与存储工具 |
 | 网络加速/终端 | `kmod-tcp-bbr`、`kmod-sched`、`luci-app-ttyd` | 默认启用 BBR + fq 队列；LuCI Web 终端（`ttyd`） |
 
-自动解析的依赖约 **132 个**（其中 kmod 43 个），主要包括：USB Gadget/复合设备相关 kmod（`kmod-usb-gadget`、`kmod-usb-lib-composite`、`kmod-usb-gadget-serial`、`kmod-usb-gadget-mass-storage`）、防火墙/UPnP kmod（`kmod-nft-offload`、`kmod-nft-fullcone`、`kmod-nf-*`）、调度器依赖（`kmod-sched-core`、`kmod-lib-textsearch`）、ModemManager/QMI 依赖（`libqmi`、`libmbim`、`libqrtr-glib`、`dbus`、`ppp`）、LuCI 运行依赖（`uhttpd`、`rpcd`、`ucode`、`ttyd` 等）以及 `curl`、`libopenssl`、`zlib`、`libiwinfo` 等库。当前 7.3.11 默认 `.config` 共选中约 **265 个包**（含内核基础包）。
+自动解析的依赖约 **119 个**（其中 kmod 43 个），主要包括：USB Gadget/复合设备相关 kmod（`kmod-usb-gadget`、`kmod-usb-lib-composite`、`kmod-usb-gadget-serial`、`kmod-usb-gadget-mass-storage`）、防火墙/UPnP kmod（`kmod-nft-offload`、`kmod-nft-fullcone`、`kmod-nf-*`）、调度器依赖（`kmod-sched-core`、`kmod-lib-textsearch`）、ModemManager/QMI 依赖（`libqmi`、`libmbim`、`libqrtr-glib`、`dbus`、`ppp`）、LuCI 运行依赖（`rpcd`、`ucode`、`ttyd` 等）以及 `curl`、`libopenssl`、`zlib`、`libiwinfo` 等库。当前 7.3.11 默认 `.config` 共选中约 **260 个包**（含内核基础包）。
 
 **6.x（6.12 / 6.18）默认配置**
 
-- 基线来自 `config/baseline-6x.config`，再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`odhcp6c`、`odhcpd-ipv6only`、`luci-app-simadmin`；`config/packages.base` 中的 BBR、`kmod-sched`、`luci-app-ttyd` 等所有分支共用包同样生效。当前默认约 **325 个选中包**（含基线、插件与自动依赖）。
-- 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且镜像只输出 `boot.img` / `system.img`。
-- 6.x 默认不含 7.x apk 体系下的 `luci-app-simadmin` 包，本仓库通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 自动引入同一份 SimAdmin，使 6.x 默认固件同样具备短信收发能力。
+- 基线来自 `config/baseline-6x.config`，再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`odhcp6c`、`odhcpd-ipv6only`、`luci-app-simadmin`；`config/packages.base` 中的 LuCI 组件、7Dollar 主题、BBR、`kmod-sched`、`luci-app-ttyd` 等所有分支共用包同样生效。当前默认约 **317 个选中包**（含基线、插件与自动依赖）。
+- 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `gc` 等 7.x 专属推荐包，且镜像只输出 `boot.img` / `system.img`。
+- 6.x 默认不含 7.x apk 体系下的 `luci-app-simadmin` 包，本仓库通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 自动引入同一份 SimAdmin，使 6.x 默认固件同样具备短信收发能力；主题同样只保留 7Dollar。
 
 **可实现的主要功能**
 
-- 中文 Web 后台（LuCI + Argon）管理 LAN/Wi-Fi/防火墙/UPnP/软件包；
+- 中文 Web 后台（LuCI + 7Dollar）管理 LAN/Wi-Fi/防火墙/UPnP/软件包；
 - 4G 模组识别、拨号与网络共享（ModemManager + QMI + `qmi-modem-410-init`）；
 - Wi-Fi 热点（wcn36xx，首启自动写入 SSID/密码/信道/DNS）；
 - USB 网络共享（RNDIS/NCM）、ADB 调试；
@@ -178,11 +179,24 @@ gh workflow run build.yml \
 - 入口：LuCI **系统 → 终端**（`luci-app-ttyd` 菜单，页面路径 `ttyd/term`），使用 root 账号与 `config/system.conf` / Secret 设置的 root 密码登录。
 - 安全提示：Web 终端等效于 SSH root shell，请务必修改默认 root 密码，不要将管理端口暴露到公网。
 
+### LuCI 主题（仅 7Dollar）
+
+默认配置下固件**只安装并启用 7Dollar 一个主题**（`luci-theme-7dollar`，来自 [`itsmaiGe/luci-theme-7dollar`](https://github.com/itsmaiGe/luci-theme-7dollar)，Apache-2.0，支持 OpenWrt 23.05+ ucode LuCI）。
+
+- **引入方式**：`config/plugins.conf` 中的 `luci-theme-7dollar|https://github.com/itsmaiGe/luci-theme-7dollar.git|main|`，编译前克隆到 `openwrt/package/luci-theme-7dollar`；`config/packages.base` 默认选中 `luci-theme-7dollar`。
+- **为什么不用 `luci` 元包**：`luci` → `luci-light` 强制依赖 `luci-theme-bootstrap`，会导致 bootstrap 主题无法移除；因此 `packages.base` 改为显式选择 `luci-base`、`luci-mod-admin-full`、`luci-proto-ppp`、`luci-proto-ipv6`、`luci-app-firewall`、`luci-app-package-manager`、`uhttpd`、`uhttpd-mod-ubus`、`rpcd-mod-rrdns`。
+- **默认移除**：`config/packages.remove` 默认列出 `luci`、`luci-light`、`default-settings`、`default-settings-chn`、`luci-theme-argon`、`luci-theme-bootstrap`、`luci-theme-material`、`luci-theme-openwrt`、`luci-theme-openwrt-2020`、`luci-theme-footstrap`、`luci-app-argon-config`、`luci-i18n-argon-config-zh-cn`，确保最终镜像只保留 7Dollar。
+- **默认激活**：
+  - 主题包自带 `/etc/uci-defaults/30_luci-theme-7dollar`：注册 `luci.themes.7Dollar=/luci-static/7dollar` 并设置 `luci.main.mediaurlbase=/luci-static/7dollar`；
+  - 本仓库 `99-custom-init` 再次校验 `/www/luci-static/7dollar` 存在后写入同一配置，避免首次启动时主题未选中；
+  - 主题外观（配色 `clay/qingci/wulan/muzi/graphite`、浅色/深色/跟随系统）可在 LuCI **系统 → 外观**（7Dollar 自带页面）或 `/etc/config/7dollar` 调整。
+- **如需换回其它主题**：从 `config/packages.remove` 删除对应主题包，并把目标主题加入 `config/packages.base` / `packages.add`；若要恢复 `luci` 元包，还需从 `packages.remove` 删除 `luci`、`luci-light`、`default-settings` 与 `luci-theme-bootstrap`（或接受 bootstrap 被强制安装）。
+
 ### 2. 软件包增删
 
 | 文件 / 输入 | 作用 |
 | --- | --- |
-| `config/packages.base` | 所有内核分支共用的基础包（LuCI、Argon、ModemManager 等） |
+| `config/packages.base` | 所有内核分支共用的基础包（LuCI 组件、7Dollar 主题、ModemManager、BBR 等） |
 | `config/packages.7x` | 仅 7.3/7.4 启用的推荐包（SimAdmin、UPnP、ADB、USB Gadget 等） |
 | `config/packages.6x` | 仅 6.12/6.18 追加的推荐包（UPnP 等） |
 | `config/packages.add` | **你新增的包**，每行一个，`#` 注释；每次编译生效 |
@@ -266,12 +280,12 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── overlay.conf                  # 7.x 覆盖层来源仓库与锁定提交
 │   ├── seed-7x.conf                  # 7.x 精简种子配置（@DEVICE@ 占位）
 │   ├── baseline-6x.config            # 6.x 参考基线配置（自动切换机型块）
-│   ├── packages.base                 # 所有分支共用基础包
+│   ├── packages.base                 # 所有分支共用基础包（LuCI 组件、7Dollar 主题、ModemManager、BBR 等）
 │   ├── packages.7x / packages.6x     # 分分支推荐包
 │   ├── packages.add                  # ★ 自定义新增包
-│   ├── packages.remove               # ★ 自定义移除包
+│   ├── packages.remove               # ★ 自定义移除包（默认移除 luci 元包与其他主题）
 │   ├── feeds-7x.conf / feeds-6x.conf # feed 源（含第三方插件源示例）
-│   ├── plugins.conf                  # ★ 独立第三方插件仓库（所有分支）
+│   ├── plugins.conf                  # ★ 独立第三方插件仓库（默认引入 7Dollar 主题）
 │   └── plugins-6x.conf               # 6.x 专用插件（默认引入 SimAdmin 短信/VoLTE）
 ├── files/                            # 静态覆盖层（apk/opkg 软件源、SimAdmin 菜单、BBR sysctl 等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁

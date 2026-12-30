@@ -1,9 +1,21 @@
 # 所有内核分支共用的基础软件包（每行一个，支持 # 注释）。
-# 这些包保证 LuCI、Argon 主题、4G 模组管理可用。
-luci
+# 这些包保证 LuCI、4G 模组管理、BBR 与 Web 终端可用。
+#
+# 注意：不选 luci / luci-light 元包，因为 luci-light 会强制依赖 luci-theme-bootstrap；
+# 这里改为显式选择 LuCI 组件，使固件只安装 7Dollar 一个主题。
+luci-base
+luci-mod-admin-full
+luci-proto-ppp
+luci-proto-ipv6
 luci-app-firewall
-luci-theme-argon
+luci-app-package-manager
 luci-i18n-base-zh-cn
+uhttpd
+uhttpd-mod-ubus
+rpcd-mod-rrdns
+luci-theme-7dollar
+
+# 4G 模组
 modemmanager
 qmi-utils
 luci-proto-modemmanager

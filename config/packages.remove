@@ -2,9 +2,24 @@
 # 在 make defconfig 前会同时取消 CONFIG_PACKAGE_<pkg> 与 CONFIG_DEFAULT_<pkg>，
 # defconfig 后会校验确实未选中；若被其它包强依赖，编译会报错并给出包名。
 #
-# 示例：
+# 默认配置：只保留 7Dollar 一个 LuCI 主题，因此移除 LuCI 元包（其 luci-light 会强制
+# 拉回 bootstrap 主题）、default-settings（依赖 luci 元包）以及其他主题与 Argon 配置页。
+# 如确实需要其它主题，请从本文件删除对应行，并把主题包加入 config/packages.add。
+luci
+luci-light
+default-settings
+default-settings-chn
+luci-theme-argon
+luci-theme-bootstrap
+luci-theme-material
+luci-theme-openwrt
+luci-theme-openwrt-2020
+luci-theme-footstrap
+luci-app-argon-config
+luci-i18n-argon-config-zh-cn
+
+# 其它可选移除示例：
 # luci-app-upnp
 # luci-app-simadmin
 # luci-app-package-manager
-# luci-theme-bootstrap
 # luci-i18n-firewall-zh-cn
