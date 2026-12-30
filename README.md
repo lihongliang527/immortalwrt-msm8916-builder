@@ -183,7 +183,9 @@ gh workflow run build.yml \
 
 默认配置下固件**只安装并启用 7Dollar 一个主题**（`luci-theme-7dollar`，来自 [`itsmaiGe/luci-theme-7dollar`](https://github.com/itsmaiGe/luci-theme-7dollar)，Apache-2.0，支持 OpenWrt 23.05+ ucode LuCI）。
 
-- **引入方式**：`config/plugins.conf` 中的 `luci-theme-7dollar|https://github.com/itsmaiGe/luci-theme-7dollar.git|main|`，编译前克隆到 `openwrt/package/luci-theme-7dollar`；`config/packages.base` 默认选中 `luci-theme-7dollar`。
+- **引入方式**：`config/plugins.conf` 中的 `luci-theme-7dollar|https://github.com/itsmaiGe/luci-theme-7dollar.git|df1de12e0a3c0b44f53e90ffb3720aa22a9c3b3e|`，编译前克隆到 `openwrt/package/luci-theme-7dollar`；`config/packages.base` 默认选中 `luci-theme-7dollar`。
+- **模板预编译兼容修补**：新版 LuCI 的 `luci.mk` 默认把 `.ut` 模板预编译为 ucode 字节码，而 7Dollar 模板在编译期 `import 'luci.7dollar'`（主题自带模块，位于 `ucode/7dollar.uc`），宿主 ucode 无法解析该模块，会报 `Syntax error: Unable to resolve path for module 'luci.7dollar'`。因此 `scripts/patch_plugins.py` 会在插件克隆后自动向主题 `Makefile` 写入 `LUCI_MINIFY_UT:=0`（与上游 Argon 主题的处理一致），改为随包发布模板源码、运行时加载；该修补是幂等的。
+- **版本固定**：`plugins.conf` 中的 7Dollar 已固定到经验证的提交 `df1de12`（1.0.22），避免上游后续改动导致构建漂移；升级时将提交号替换为新版本提交即可，兼容补丁会自动继续生效。
 - **为什么不用 `luci` 元包**：`luci` → `luci-light` 强制依赖 `luci-theme-bootstrap`，会导致 bootstrap 主题无法移除；因此 `packages.base` 改为显式选择 `luci-base`、`luci-mod-admin-full`、`luci-proto-ppp`、`luci-proto-ipv6`、`luci-app-firewall`、`luci-app-package-manager`、`uhttpd`、`uhttpd-mod-ubus`、`rpcd-mod-rrdns`。
 - **默认移除**：`config/packages.remove` 默认列出 `luci`、`luci-light`、`default-settings`、`default-settings-chn`、`luci-theme-argon`、`luci-theme-bootstrap`、`luci-theme-material`、`luci-theme-openwrt`、`luci-theme-openwrt-2020`、`luci-theme-footstrap`、`luci-app-argon-config`、`luci-i18n-argon-config-zh-cn`，确保最终镜像只保留 7Dollar。
 - **默认激活**：
@@ -306,6 +308,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── package_firmware.py           # 按规范命名产物、EDL 镜像打包、校验与元数据
 │   ├── publish_release.py            # 按机型聚合发布单一 Release（多内核共用）
 │   ├── install_plugins.py            # plugins.conf 解析与克隆
+│   ├── patch_plugins.py              # 第三方插件构建兼容补丁（7Dollar 关闭 .ut 预编译）
 │   ├── normalize-crlf.py             # Windows CRLF -> LF 规范化
 │   ├── filter-kconfig-builtin-y.py   # 保持 target 中 =y 的内核选项内建
 │   ├── patch-target-builtin-y.patch  # 把上述过滤器接入 kernel-defaults.mk
@@ -323,7 +326,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 2. 解析内核预设；如选择 7.4 会联网查询 kernel.org 最新 7.4.x 与哈希。
 3. 从 `config/system.conf` 生成首启初始化脚本与 Wi-Fi 热插拔脚本（密码不打印）。
 4. 按内核来源克隆上游并锁定提交：7.x 复制 `overlay/msm89xx` 并规范行尾；6.x 直接使用 lkiuyu 原生 target。
-5. 写入对应 feeds 配置，安装 `plugins.conf` 中的独立插件，更新并安装 feeds，清理冲突包。
+5. 写入对应 feeds 配置，安装 `plugins.conf` 中的独立插件并应用构建兼容补丁（`patch_plugins.py`），更新并安装 feeds，清理冲突包。
 6. 应用核心补丁（7.x：libnftnl / image.mk / mac80211 / builtin-y 优先级）、基础系统默认值，并合并 `files/` 覆盖层。
 7. 生成 `.config`（机型 + 基础包 + 推荐包 + 新增 - 移除），`make defconfig` 后运行 `resolve_deps.py` 补齐全部依赖（含 kmod）并再次 `defconfig`，随后逐项校验。
 8. 预下载并校验内核源码包哈希，下载其余软件包源码。

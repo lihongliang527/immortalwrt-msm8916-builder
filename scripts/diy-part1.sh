@@ -28,3 +28,6 @@ for plugin_cfg in "${plugin_configs[@]}"; do
     --dest "$WORKSPACE/openwrt/package" \
     --work-dir "$WORKSPACE/build/plugin-src"
 done
+
+# 对克隆下来的第三方插件做构建兼容性修补（幂等）
+python3 "$WORKSPACE/scripts/patch_plugins.py" --dest "$WORKSPACE/openwrt/package"

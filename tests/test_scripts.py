@@ -417,6 +417,27 @@ class PluginParserTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in plugins], ["luci-app-simadmin"])
         self.assertEqual(plugins[0]["subdir"], "utils/luci-app-simadmin")
 
+    def test_patch_plugins_disables_ut_precompile_for_7dollar(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "package"
+            theme = dest / "luci-theme-7dollar"
+            theme.mkdir(parents=True)
+            mk = theme / "Makefile"
+            mk.write_text(
+                "LUCI_DEPENDS:=+luci-base\nLUCI_MINIFY_CSS:=0\nLUCI_MINIFY_JS:=0\n\n"
+                "include $(TOPDIR)/feeds/luci/luci.mk\n",
+                encoding="utf-8")
+            res = run_py("patch_plugins.py", "--dest", str(dest))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            text = mk.read_text(encoding="utf-8")
+            self.assertIn("LUCI_MINIFY_UT:=0", text)
+            self.assertLess(text.index("LUCI_MINIFY_UT:=0"), text.index("include $(TOPDIR)"))
+            self.assertEqual(text.count("LUCI_MINIFY_UT:=0"), 1)
+            # 再次运行应保持幂等
+            res = run_py("patch_plugins.py", "--dest", str(dest))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(mk.read_text(encoding="utf-8"), text)
+
     def test_parse_and_install_local_plugin(self) -> None:
         sys.path.insert(0, str(SCRIPTS))
         import install_plugins  # type: ignore
