@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Collect firmware outputs, build EDL images and write release metadata/checksums.
+"""Collect firmware outputs, rename them, build EDL images and write metadata/checksums.
 
-Outputs a flat dist/ directory:
-  - OpenWrt build outputs (sysupgrade.bin, boot.img, system.img, manifest, buildinfo, ...)
-  - flash-edl-<device>-linux-<version>.zip  (512-byte padded boot.img + rootfs.img)
-  - BUILD-INFO.txt, release-notes.md, SHA256SUMS.txt
+Naming follows the kwrt convention with the kernel version inserted before the
+filesystem suffix:
+
+  immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<kernel>-squashfs-sysupgrade.bin
+
+Outputs a flat dist/ directory (all names carry the build prefix so multiple
+kernel versions can share one per-device GitHub Release):
+  - renamed OpenWrt build outputs (sysupgrade.bin, boot.img, system.img, manifest, ...)
+  - <prefix>-flash-edl.zip / <prefix>-flash-images.zip
+  - <prefix>-BUILD-INFO.txt, <prefix>-release-notes.md, <prefix>-meta.json
+  - <prefix>-SHA256SUMS.txt
 No password or secret is written to any output file.
 """
 from __future__ import annotations
@@ -12,11 +19,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+BRAND = "immortalwrt"
+TARGET = "msm89xx"
+SUBTARGET = "msm8916"
+BUILD_DATE_RE = re.compile(r"^\d{2}\.\d{2}\.\d{4}$")
 
 EDL_README = """EDL / 9008 镜像包说明
 ======================
@@ -69,6 +82,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def read_json(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def read_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     if path.is_file():
@@ -79,13 +101,30 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def build_prefix(device: str, kernel_version: str, build_date: str) -> str:
+    """immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<kernel>"""
+    return (
+        f"{BRAND}-{build_date}-{TARGET}-{SUBTARGET}"
+        f"-openstick-{device}-linux-{kernel_version}"
+    )
+
+
+def renamed_output_name(name: str, old_prefix: str, new_prefix: str) -> str:
+    """Rename an OpenWrt output to the kwrt-style build prefix."""
+    if name.startswith(old_prefix + "-") or name.startswith(old_prefix + "."):
+        return new_prefix + name[len(old_prefix):]
+    if name == "sha256sums":
+        return f"{new_prefix}-sha256sums"
+    return f"{new_prefix}-{name}"
+
+
 def find_output(bin_dir: Path, device: str) -> tuple[Path, Path, Path | None]:
     """Find boot/system images (required) and sysupgrade.bin (optional).
 
     7.x target outputs boot.img + system.img + sysupgrade.bin; lkiuyu 6.x target
     only outputs boot.img + system.img, so sysupgrade is optional.
     """
-    prefix = f"immortalwrt-msm89xx-msm8916-openstick-{device}"
+    prefix = f"immortalwrt-{TARGET}-{SUBTARGET}-openstick-{device}"
     boot = bin_dir / f"{prefix}-squashfs-boot.img"
     system = bin_dir / f"{prefix}-squashfs-system.img"
     sysupgrade = bin_dir / f"{prefix}-squashfs-sysupgrade.bin"
@@ -120,6 +159,7 @@ def main() -> int:
     ap.add_argument("--kernel-series", required=True)
     ap.add_argument("--kernel-source", required=True)
     ap.add_argument("--kernel-preset", default="")
+    ap.add_argument("--build-date", default="", help="固件名日期，格式 MM.DD.YYYY；默认取当前北京时间")
     args = ap.parse_args()
 
     ws = Path(args.workspace).resolve()
@@ -133,6 +173,15 @@ def main() -> int:
         else:
             child.unlink()
 
+    build_date = args.build_date.strip() or datetime.now(
+        timezone(timedelta(hours=8))).strftime("%m.%d.%Y")
+    if not BUILD_DATE_RE.fullmatch(build_date):
+        print(f"::error::非法 --build-date {build_date!r}，格式应为 MM.DD.YYYY", file=sys.stderr)
+        return 2
+
+    old_prefix = f"immortalwrt-{TARGET}-{SUBTARGET}-openstick-{args.device}"
+    prefix = build_prefix(args.device, args.kernel_version, build_date)
+
     try:
         boot, system, sysupgrade = find_output(bin_dir, args.device)
     except FileNotFoundError as exc:
@@ -140,11 +189,18 @@ def main() -> int:
         return 1
 
     copied: list[Path] = []
+    renamed: dict[str, str] = {}
     for item in sorted(bin_dir.iterdir()):
         if item.is_file():
-            target = out / item.name
+            new_name = renamed_output_name(item.name, old_prefix, prefix)
+            target = out / new_name
             shutil.copy2(item, target)
             copied.append(target)
+            renamed[item.name] = new_name
+
+    sysupgrade_new = renamed.get(sysupgrade.name) if sysupgrade else None
+    boot_new = renamed.get(boot.name, f"{prefix}-squashfs-boot.img")
+    system_new = renamed.get(system.name, f"{prefix}-squashfs-system.img")
 
     # 7.x（official + overlay）输出 raw rootfs，生成 512 字节对齐的 EDL 镜像包；
     # 6.x（lkiuyu 原生 target）的 system.img 为 sparse 格式，原样打包，不做 raw 对齐。
@@ -153,7 +209,7 @@ def main() -> int:
         rootfs_padded = pad_to_512(system.read_bytes())
         boot_hash = hashlib.sha256(boot_padded).hexdigest()
         rootfs_hash = hashlib.sha256(rootfs_padded).hexdigest()
-        zip_name = f"flash-edl-{args.device}-linux-{args.kernel_version}.zip"
+        zip_name = f"{prefix}-flash-edl.zip"
         zip_label = "EDL/9008 镜像包（512 字节对齐）"
         zip_path = out / zip_name
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -166,7 +222,7 @@ def main() -> int:
         system_bytes = system.read_bytes()
         boot_hash = hashlib.sha256(boot_bytes).hexdigest()
         system_hash = hashlib.sha256(system_bytes).hexdigest()
-        zip_name = f"flash-images-{args.device}-linux-{args.kernel_version}.zip"
+        zip_name = f"{prefix}-flash-images.zip"
         zip_label = "6.x 镜像包（原始 boot.img + system.img）"
         zip_path = out / zip_name
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -180,35 +236,47 @@ def main() -> int:
     summary_path = ws / "build/init-summary.txt"
     if summary_path.is_file():
         summary = summary_path.read_text(encoding="utf-8").strip()
-    req_path = ws / "build/meta/requested-packages.json"
-    requested = json.loads(req_path.read_text(encoding="utf-8")) if req_path.is_file() else {}
+    requested = read_json(ws / "build/meta/requested-packages.json")
+    resolved = read_json(ws / "build/meta/resolved-packages.json")
+    deps = resolved.get("dependencies", [])
+    kmods = resolved.get("kmods", [])
+    builtin_satisfied = resolved.get("builtin_satisfied", [])
+    explicit_add = requested.get("explicit_add", requested.get("add", []))
 
     build_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S %z")
+    naming_example = (
+        f"{BRAND}-{build_date}-{TARGET}-{SUBTARGET}-openstick-{args.device}"
+        f"-linux-{args.kernel_version}-squashfs-sysupgrade.bin"
+    )
     info_lines = [
         "ImmortalWrt MSM8916 固件构建信息",
         "==================================",
-        f"设备: {args.device} (target msm89xx/msm8916, profile openstick-{args.device})",
+        f"设备: {args.device} (target {TARGET}/{SUBTARGET}, profile openstick-{args.device})",
         f"Linux 内核: {args.kernel_version} (分支 {args.kernel_series})",
         f"内核预设: {args.kernel_preset or args.kernel_version}",
         f"上游来源: {args.kernel_source}",
         f"上游仓库: {source.get('UPSTREAM_REPO', 'unknown')}",
         f"上游提交: {source.get('UPSTREAM_COMMIT', 'unknown')}",
         f"构建时间: {build_time}",
+        f"固件命名: {naming_example}",
+        f"构建前缀: {prefix}",
         "",
         "初始化配置（不含密码）:",
         summary or "(未找到 init-summary.txt)",
         "",
         "软件包定制:",
-        f"  新增 ({len(requested.get('add', []))}): {', '.join(requested.get('add', [])) or '无'}",
+        f"  显式新增 ({len(explicit_add)}): {', '.join(explicit_add) or '无'}",
+        f"  自动解析依赖 ({len(deps)}，其中 kmod {len(kmods)}): {', '.join(deps) or '无'}",
+        f"  内建内核已满足 ({len(builtin_satisfied)}): {', '.join(builtin_satisfied) or '无'}",
         f"  移除 ({len(requested.get('remove', []))}): {', '.join(requested.get('remove', [])) or '无'}",
         "",
         "主要文件:",
-        f"  系统内升级: {sysupgrade.name if sysupgrade else '未生成（该上游 target 仅输出 boot/system，请使用 6.x 镜像包）'}",
+        f"  系统内升级: {sysupgrade_new or '未生成（该上游 target 仅输出 boot/system，请使用 6.x 镜像包）'}",
         f"  {zip_label}: {zip_name}",
-        f"  OpenWrt 原始产物: {boot.name}, {system.name}",
+        f"  OpenWrt 原始产物: {boot_new}, {system_new}",
     ]
-    info_path = out / "BUILD-INFO.txt"
-    info_path.write_text("\n".join(info_lines) + "\n", encoding="utf-8", newline="\n")
+    info_name = f"{prefix}-BUILD-INFO.txt"
+    (out / info_name).write_text("\n".join(info_lines) + "\n", encoding="utf-8", newline="\n")
 
     notes = [
         f"## ImmortalWrt MSM8916 · {args.device} · Linux {args.kernel_version}",
@@ -219,7 +287,12 @@ def main() -> int:
         f"| 内核 | Linux `{args.kernel_version}`（分支 `{args.kernel_series}`，来源 `{args.kernel_source}`） |",
         f"| 上游提交 | `{source.get('UPSTREAM_COMMIT', 'unknown')}` |",
         f"| 构建时间 | {build_time} |",
-        f"| 系统内升级包 | `{sysupgrade.name}` |" if sysupgrade else "| 系统内升级包 | 该分支仅输出 boot.img / system.img，请使用 6.x 镜像包 |",
+        f"| 固件命名 | `{naming_example}` |",
+        (
+            f"| 系统内升级包 | `{sysupgrade_new}` |"
+            if sysupgrade_new
+            else "| 系统内升级包 | 该分支仅输出 boot.img / system.img，请使用 6.x 镜像包 |"
+        ),
         f"| {zip_label} | `{zip_name}` |",
         "",
         "### 初始化配置（编译时写入，首次启动生效）",
@@ -230,37 +303,73 @@ def main() -> int:
         "",
         "> 密码不会写入日志或本说明；请查看你修改后的 `config/system.conf` 或仓库 Secrets。",
         "",
-        "### 软件包定制",
+        "### 软件包定制与依赖",
         "",
-        f"- 新增：{', '.join(f'`{p}`' for p in requested.get('add', [])) or '无'}",
+        f"- 显式新增：{', '.join(f'`{p}`' for p in explicit_add) or '无'}",
+        f"- 自动补齐依赖（{len(deps)} 个，其中 kmod {len(kmods)} 个）：{', '.join(f'`{p}`' for p in deps) or '无'}",
+        f"- 由内建内核满足（无需单独打包）：{', '.join(f'`{p}`' for p in builtin_satisfied) or '无'}",
         f"- 移除：{', '.join(f'`{p}`' for p in requested.get('remove', [])) or '无'}",
         "",
         "### 使用方式",
         "",
         (
             "1. 已运行 ImmortalWrt/OpenWrt 的设备：下载 `*-squashfs-sysupgrade.bin` 后在设备上执行 `sysupgrade`（不保留配置加 `-n`）。"
-            if sysupgrade
-            else "1. 本分支（6.x）仅生成 `boot.img` / `system.img`，没有 `sysupgrade.bin`；请使用下方 EDL 镜像包，或按设备当前系统的升级方式处理。"
+            if sysupgrade_new
+            else "1. 本分支（6.x）仅生成 `boot.img` / `system.img`，没有 `sysupgrade.bin`；请使用下方镜像包，或按设备当前系统的升级方式处理。"
         ),
         (
-            "2. 首次刷入或需要 EDL/9008：下载 `flash-edl-*.zip`，内含 512 字节对齐的 `boot.img`、`rootfs.img` 与说明；刷前务必先备份原厂分区，尤其是基带校准分区。"
+            f"2. 首次刷入或需要 EDL/9008：下载 `{zip_name}`，内含 512 字节对齐的 `boot.img`、`rootfs.img` 与说明；刷前务必先备份原厂分区，尤其是基带校准分区。"
             if args.kernel_source == "official"
-            else "2. 6.x 分支请下载 `flash-images-*.zip`，内含原始 `boot.img` 与 `system.img`（sparse 格式）；请按 lkiuyu/openstick target 的刷机流程使用，刷前务必先备份原厂分区，尤其是基带校准分区。"
+            else f"2. 6.x 分支请下载 `{zip_name}`，内含原始 `boot.img` 与 `system.img`（sparse 格式）；请按 lkiuyu/openstick target 的刷机流程使用，刷前务必先备份原厂分区，尤其是基带校准分区。"
         ),
-        "3. 完整校验值见 Release 附件 `SHA256SUMS.txt`；原始产物与元数据见 Actions Artifacts。",
+        f"3. 完整校验值见 `{prefix}-SHA256SUMS.txt`；原始产物与元数据见 Actions Artifacts。",
         "",
         "> 本固件基于社区 `msm89xx` target 与第三方 feed，非 ImmortalWrt 官方支持机型；刷机有风险，请自行确认备份与分区布局。",
     ]
-    notes_path = out / "release-notes.md"
-    notes_path.write_text("\n".join(notes) + "\n", encoding="utf-8", newline="\n")
+    notes_name = f"{prefix}-release-notes.md"
+    (out / notes_name).write_text("\n".join(notes) + "\n", encoding="utf-8", newline="\n")
 
+    meta = {
+        "device": args.device,
+        "profile": f"openstick-{args.device}",
+        "kernel_version": args.kernel_version,
+        "kernel_series": args.kernel_series,
+        "kernel_source": args.kernel_source,
+        "kernel_preset": args.kernel_preset or args.kernel_version,
+        "upstream_commit": source.get("UPSTREAM_COMMIT", "unknown"),
+        "upstream_repo": source.get("UPSTREAM_REPO", "unknown"),
+        "build_date": build_date,
+        "build_time": build_time,
+        "prefix": prefix,
+        "naming_example": naming_example,
+        "sysupgrade": sysupgrade_new,
+        "flash_zip": zip_name,
+        "flash_zip_label": zip_label,
+        "boot_image": boot_new,
+        "system_image": system_new,
+        "init_summary": summary,
+        "packages": {
+            "explicit_add": explicit_add,
+            "add": requested.get("add", []),
+            "remove": requested.get("remove", []),
+            "dependencies": deps,
+            "kmods": kmods,
+            "builtin_satisfied": builtin_satisfied,
+        },
+    }
+    meta_name = f"{prefix}-meta.json"
+    (out / meta_name).write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    sums_name = f"{prefix}-SHA256SUMS.txt"
     sums_lines: list[str] = []
     for path in sorted(out.iterdir()):
-        if path.is_file() and path.name != "SHA256SUMS.txt":
+        if path.is_file() and path.name != sums_name:
             sums_lines.append(f"{sha256_file(path)}  {path.name}")
-    (out / "SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8", newline="\n")
+    (out / sums_name).write_text("\n".join(sums_lines) + "\n", encoding="utf-8", newline="\n")
 
     print(f"[package] 输出目录: {out}")
+    print(f"[package] 固件前缀: {prefix}")
     for path in sorted(out.iterdir()):
         if path.is_file():
             print(f"  {path.stat().st_size:>12}  {path.name}")

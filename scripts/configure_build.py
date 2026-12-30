@@ -214,6 +214,7 @@ def prepare(args: argparse.Namespace) -> int:
                 "source": source,
                 "series": series,
                 "add": adds,
+                "explicit_add": explicit_adds,
                 "remove": removes,
             },
             ensure_ascii=False,
@@ -246,11 +247,23 @@ def verify(args: argparse.Namespace) -> int:
     if profile != f'"DEVICE_openstick-{device}"':
         raise ConfigError(f"defconfig 后 TARGET_PROFILE 异常: {profile!r}")
 
+    resolved_path = ws / "build/meta/resolved-packages.json"
+    resolved = json.loads(resolved_path.read_text(encoding="utf-8")) if resolved_path.is_file() else {}
+    builtin_satisfied = set(resolved.get("builtin_satisfied", []))
+    roots = set(meta["add"])
+    required_deps = [
+        p for p in (resolved.get("dependencies", []) + resolved.get("required", []))
+        if p not in roots and p not in builtin_satisfied and p not in set(meta["remove"])
+    ]
+    # keep order, dedupe
+    required_deps = list(dict.fromkeys(required_deps))
+
     missing_adds: list[str] = []
+    missing_deps: list[str] = []
     dropped_translations: list[tuple[str, str]] = []
     removed = set(meta["remove"])
     for pkg in meta["add"]:
-        if get_symbol(lines, f"PACKAGE_{pkg}") == "y":
+        if pkg in builtin_satisfied or get_symbol(lines, f"PACKAGE_{pkg}") == "y":
             continue
         # Removing an app (e.g. luci-app-upnp) makes its i18n package unselectable;
         # that is an expected side effect rather than an unknown package.
@@ -260,24 +273,32 @@ def verify(args: argparse.Namespace) -> int:
             dropped_translations.append((pkg, owner))
         else:
             missing_adds.append(pkg)
+    for pkg in required_deps:
+        if get_symbol(lines, f"PACKAGE_{pkg}") != "y":
+            missing_deps.append(pkg)
     still_removed: list[str] = []
     for pkg in meta["remove"]:
         if get_symbol(lines, f"PACKAGE_{pkg}") in ("y", "m") or get_symbol(lines, f"DEFAULT_{pkg}") == "y":
             still_removed.append(pkg)
 
     selected = sum(1 for l in lines if re.match(r"^CONFIG_PACKAGE_[A-Za-z0-9.+_-]+=y$", l))
-    print(f"[config] defconfig 后已选软件包: {selected} 个；目标机型: {device}")
+    print(f"[config] defconfig 后已选软件包: {selected} 个；目标机型: {device}；"
+          f"自动依赖 {len(required_deps)} 个")
     for pkg, owner in dropped_translations:
         print(f"::notice::{pkg} 随被移除的 {owner} 一起取消，已跳过")
     if missing_adds:
         print("::error::以下新增软件包未被 defconfig 选中（包名不存在、feed 未启用或依赖不满足）:", file=sys.stderr)
         for pkg in missing_adds:
             print(f"  - {pkg}", file=sys.stderr)
+    if missing_deps:
+        print("::error::以下自动解析的依赖包未被 defconfig 选中（可能不适用于当前 target 或缺少 feed）:", file=sys.stderr)
+        for pkg in missing_deps:
+            print(f"  - {pkg}", file=sys.stderr)
     if still_removed:
         print("::error::以下要求移除的软件包仍被选中（可能被其它包强依赖）:", file=sys.stderr)
         for pkg in still_removed:
             print(f"  - {pkg}", file=sys.stderr)
-    return 1 if (missing_adds or still_removed) else 0
+    return 1 if (missing_adds or missing_deps or still_removed) else 0
 
 
 def main() -> int:

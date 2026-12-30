@@ -96,7 +96,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          # 7.x 官方源码 + 覆盖层：defconfig、包校验，并实际下载内核执行补丁 prepare
+          # 7.x 官方源码 + 覆盖层：defconfig、依赖闭包、包校验，并实际下载内核执行补丁 prepare
           VALIDATE_KERNEL=1 bash scripts/validate_combo.sh jz02v10 7.3.11
           # 7.4 内核元数据跟随 kernel.org 最新
           bash scripts/validate_combo.sh jz02v10 7.4
@@ -128,9 +128,9 @@ jobs:
             echo "### 已执行验证"
             echo ""
             echo "- 单元测试通过"
-            echo "- \`jz02v10 + 7.3.11\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、包校验、内核补丁 \`prepare\` 通过"
-            echo "- \`jz02v10 + 7.4\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、包校验通过"
-            echo "- \`jz02v10 + 6.18\`：feeds 更新、\`make defconfig\`、包校验通过"
+            echo "- \`jz02v10 + 7.3.11\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、依赖闭包、包校验、内核补丁 \`prepare\` 通过"
+            echo "- \`jz02v10 + 7.4\`：feeds 更新、补丁/覆盖层、\`make defconfig\`、依赖闭包、包校验通过"
+            echo "- \`jz02v10 + 6.18\`：feeds 更新、\`make defconfig\`、依赖闭包、包校验通过"
             echo ""
             echo "> 本流程未执行完整固件编译，也未做实机启动验证。合并前建议手动触发 **Build ImmortalWrt for MSM8916** 验证产物。"
           } > build/updates/pr-body.md

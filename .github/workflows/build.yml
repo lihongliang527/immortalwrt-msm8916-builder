@@ -195,6 +195,14 @@ jobs:
           cd openwrt
           make defconfig 2>&1 | tee ../build/defconfig.log
 
+      - name: Resolve package dependencies (packages and kmods)
+        run: |
+          set -euo pipefail
+          python3 scripts/resolve_deps.py \
+            --workspace "$WORKSPACE" \
+            --series "$KERNEL_SERIES" \
+            --run-defconfig
+
       - name: Verify package selection
         run: |
           set -euo pipefail
@@ -240,6 +248,14 @@ jobs:
           echo "编译完成: $(date '+%F %T')"
           find bin/targets/msm89xx/msm8916 -maxdepth 1 -type f -printf '%s %f\n' | sort -k2
 
+      - name: Verify firmware manifest contains all packages and dependencies
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_manifest.py \
+            --workspace "$WORKSPACE" \
+            --bin-dir "$WORKSPACE/openwrt/bin/targets/msm89xx/msm8916" \
+            --kernel-version "$KERNEL_VERSION"
+
       - name: Package firmware and metadata
         id: package
         run: |
@@ -253,8 +269,8 @@ jobs:
             --kernel-series "$KERNEL_SERIES" \
             --kernel-source "$KERNEL_SOURCE" \
             --kernel-preset "$KERNEL_PRESET"
-          tag="msm8916-${TARGET_DEVICE}-linux-${KERNEL_VERSION}-$(date +%Y%m%d-%H%M)"
-          name="ImmortalWrt MSM8916 ${TARGET_DEVICE} · Linux ${KERNEL_VERSION} · $(date +%Y-%m-%d)"
+          tag="msm8916-${TARGET_DEVICE}"
+          name="ImmortalWrt MSM8916 · ${TARGET_DEVICE}"
           echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "release_name=${name}" >> "$GITHUB_OUTPUT"
 
@@ -266,17 +282,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create GitHub Release
+      - name: Publish GitHub Release (one release per device)
         if: ${{ success() && inputs.create_release }}
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.package.outputs.release_tag }}
-          name: ${{ steps.package.outputs.release_name }}
-          body_path: dist/release-notes.md
-          files: dist/*
-          fail_on_unmatched_files: true
-          overwrite_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_release.py \
+            --dist "$WORKSPACE/dist" \
+            --device "$TARGET_DEVICE" \
+            --kernel-version "$KERNEL_VERSION" \
+            --tag "${{ steps.package.outputs.release_tag }}" \
+            --name "${{ steps.package.outputs.release_name }}"
 
       - name: Write job summary
         if: always()
@@ -289,7 +306,7 @@ jobs:
             echo "| 机型 | \`${TARGET_DEVICE}\` |"
             echo "| 内核 | \`${KERNEL_VERSION:-$KERNEL_PRESET_INPUT}\` (来源 \`${KERNEL_SOURCE:-unknown}\`) |"
             echo "| 上游提交 | \`${UPSTREAM_COMMIT:-unknown}\` |"
-            echo "| 产物 | \`dist/\`（Actions Artifacts；若启用 Release 也会发布） |"
+            echo "| 产物 | \`dist/\`（Actions Artifacts；若启用 Release 会聚合到 \`msm8916-${TARGET_DEVICE}\`） |"
             echo ""
             if [ -f build/init-summary.txt ]; then
               echo "### 初始化配置（不含密码）"

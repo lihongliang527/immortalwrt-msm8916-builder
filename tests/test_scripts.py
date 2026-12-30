@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -175,6 +179,9 @@ class ConfigureBuildTests(unittest.TestCase):
             self.assertIn("# CONFIG_PACKAGE_luci-app-upnp is not set", cfg)
             self.assertIn("# CONFIG_DEFAULT_luci-app-upnp is not set", cfg)
             self.assertIn("# CONFIG_PACKAGE_kmod-fs-f2fs is not set", cfg)
+            requested = json.loads((ws / "build/meta/requested-packages.json").read_text(encoding="utf-8"))
+            self.assertEqual(requested["explicit_add"], ["luci-app-ttyd", "luci-app-argon-config"])
+            self.assertIn("luci-app-upnp", requested["remove"])
             # make defconfig writes the resolved profile back into .config.
             cfg_path = ws / "openwrt/.config"
             cfg_path.write_text(cfg + 'CONFIG_TARGET_PROFILE="DEVICE_openstick-ufi003"\n', encoding="utf-8")
@@ -213,50 +220,107 @@ class ConfigureBuildTests(unittest.TestCase):
                          "--extra-packages", "luci-app-ttyd", "--remove-packages", "luci-app-ttyd")
             self.assertNotEqual(res.returncode, 0)
 
+    def test_verify_checks_resolved_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._workspace(td)
+            res = run_py("configure_build.py", "prepare", "--workspace", str(ws), "--device", "jz02v10",
+                         "--source", "official", "--series", "7.3",
+                         "--extra-packages", "luci-app-ttyd")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cfg_path = ws / "openwrt/.config"
+            cfg = cfg_path.read_text(encoding="utf-8")
+            cfg_path.write_text(cfg + 'CONFIG_TARGET_PROFILE="DEVICE_openstick-jz02v10"\n', encoding="utf-8")
+            (ws / "build/meta/resolved-packages.json").write_text(
+                json.dumps({"dependencies": ["kmod-tun"], "required": ["luci-app-ttyd", "kmod-tun"]}),
+                encoding="utf-8")
+            res = run_py("configure_build.py", "verify", "--workspace", str(ws))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("kmod-tun", res.stderr)
+            # Built-in kmod is satisfied by the kernel image and does not need PACKAGE_=y.
+            (ws / "build/meta/resolved-packages.json").write_text(
+                json.dumps({"dependencies": ["kmod-tun"], "required": ["luci-app-ttyd", "kmod-tun"],
+                            "builtin_satisfied": ["kmod-tun"]}), encoding="utf-8")
+            res = run_py("configure_build.py", "verify", "--workspace", str(ws))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
 
 class PackageFirmwareTests(unittest.TestCase):
+    PREFIX = "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11"
+
+    def _ws(self, td: str) -> Path:
+        ws = Path(td) / "ws"
+        (ws / "build/meta").mkdir(parents=True)
+        (ws / "build/meta/source.env").write_text(
+            "UPSTREAM_REPO=https://example.invalid/repo\nUPSTREAM_COMMIT=abc123\n", encoding="utf-8")
+        (ws / "build/init-summary.txt").write_text("管理地址: http://192.168.10.1/\nroot 密码: 已设置 (19 位)\n", encoding="utf-8")
+        (ws / "build/meta/requested-packages.json").write_text(
+            json.dumps({"add": ["luci-app-ttyd"], "explicit_add": ["luci-app-ttyd"], "remove": []}), encoding="utf-8")
+        (ws / "build/meta/resolved-packages.json").write_text(
+            json.dumps({
+                "dependencies": ["kmod-tun", "ttyd"],
+                "kmods": ["kmod-tun"],
+                "builtin_satisfied": [],
+            }), encoding="utf-8")
+        return ws
+
     def test_collect_pad_zip_and_checksums(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            ws = Path(td) / "ws"
-            (ws / "build/meta").mkdir(parents=True)
-            (ws / "build/meta/source.env").write_text(
-                "UPSTREAM_REPO=https://example.invalid/repo\nUPSTREAM_COMMIT=abc123\n", encoding="utf-8")
-            (ws / "build/init-summary.txt").write_text("管理地址: http://192.168.10.1/\nroot 密码: 已设置 (19 位)\n", encoding="utf-8")
-            (ws / "build/meta/requested-packages.json").write_text(
-                json.dumps({"add": ["luci-app-ttyd"], "remove": []}), encoding="utf-8")
+            ws = self._ws(td)
             bin_dir = ws / "openwrt/bin/targets/msm89xx/msm8916"
             bin_dir.mkdir(parents=True)
             prefix = "immortalwrt-msm89xx-msm8916-openstick-jz02v10-squashfs"
             (bin_dir / f"{prefix}-boot.img").write_bytes(b"B" * 100)
             (bin_dir / f"{prefix}-system.img").write_bytes(b"S" * 200)
             (bin_dir / f"{prefix}-sysupgrade.bin").write_bytes(b"U" * 300)
+            (bin_dir / "immortalwrt-msm89xx-msm8916-openstick-jz02v10.manifest").write_text(
+                "luci-app-ttyd - 1.0\n", encoding="utf-8")
             (bin_dir / "profiles.json").write_text("{}", encoding="utf-8")
+            (bin_dir / "sha256sums").write_text("x\n", encoding="utf-8")
             out = ws / "dist"
             res = run_py("package_firmware.py", "--workspace", str(ws), "--bin-dir", str(bin_dir), "--out", str(out),
                          "--device", "jz02v10", "--kernel-version", "7.3.11", "--kernel-series", "7.3",
-                         "--kernel-source", "official", "--kernel-preset", "7.3.11")
+                         "--kernel-source", "official", "--kernel-preset", "7.3.11",
+                         "--build-date", "12.30.2026")
             self.assertEqual(res.returncode, 0, res.stderr)
-            zip_path = out / "flash-edl-jz02v10-linux-7.3.11.zip"
+            prefix = self.PREFIX
+            self.assertTrue((out / f"{prefix}-squashfs-sysupgrade.bin").is_file())
+            self.assertTrue((out / f"{prefix}-squashfs-boot.img").is_file())
+            self.assertTrue((out / f"{prefix}-squashfs-system.img").is_file())
+            self.assertTrue((out / f"{prefix}.manifest").is_file())
+            self.assertTrue((out / f"{prefix}-profiles.json").is_file())
+            self.assertTrue((out / f"{prefix}-sha256sums").is_file())
+            zip_path = out / f"{prefix}-flash-edl.zip"
             self.assertTrue(zip_path.is_file())
             with zipfile.ZipFile(zip_path) as zf:
                 self.assertEqual(len(zf.read("boot.img")), 512)
                 self.assertEqual(len(zf.read("rootfs.img")), 512)
                 self.assertEqual(zf.read("boot.img")[:100], b"B" * 100)
                 self.assertEqual(set(zf.namelist()), {"boot.img", "rootfs.img", "README.txt", "SHA256SUMS.txt"})
-            info = (out / "BUILD-INFO.txt").read_text(encoding="utf-8")
+            info = (out / f"{prefix}-BUILD-INFO.txt").read_text(encoding="utf-8")
             self.assertIn("Linux 内核: 7.3.11", info)
+            self.assertIn(f"{prefix}-squashfs-sysupgrade.bin", info)
+            self.assertIn("自动解析依赖 (2，其中 kmod 1)", info)
             self.assertNotIn("ChangeMe", info)
+            meta = json.loads((out / f"{prefix}-meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["prefix"], prefix)
+            self.assertEqual(meta["kernel_version"], "7.3.11")
+            self.assertEqual(meta["sysupgrade"], f"{prefix}-squashfs-sysupgrade.bin")
+            self.assertEqual(meta["flash_zip"], f"{prefix}-flash-edl.zip")
+            self.assertEqual(meta["packages"]["dependencies"], ["kmod-tun", "ttyd"])
+            notes = (out / f"{prefix}-release-notes.md").read_text(encoding="utf-8")
+            self.assertIn(f"{prefix}-flash-edl.zip", notes)
             sums = {}
-            for line in (out / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+            for line in (out / f"{prefix}-SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
                 digest, name = line.split("  ", 1)
                 sums[name] = digest
                 self.assertEqual(hashlib.sha256((out / name).read_bytes()).hexdigest(), digest)
             self.assertIn(zip_path.name, sums)
-            self.assertNotIn("SHA256SUMS.txt", sums)
+            self.assertIn(f"{prefix}-meta.json", sums)
+            self.assertNotIn(f"{prefix}-SHA256SUMS.txt", sums)
 
     def test_6x_without_sysupgrade_succeeds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            ws = Path(td) / "ws"
+            ws = self._ws(td)
             bin_dir = ws / "bin"
             bin_dir.mkdir(parents=True)
             prefix = "immortalwrt-msm89xx-msm8916-openstick-jz02v10-squashfs"
@@ -265,19 +329,31 @@ class PackageFirmwareTests(unittest.TestCase):
             out = ws / "dist"
             res = run_py("package_firmware.py", "--workspace", str(ws), "--bin-dir", str(bin_dir),
                          "--out", str(out), "--device", "jz02v10", "--kernel-version", "6.18.35",
-                         "--kernel-series", "6.18", "--kernel-source", "lkiuyu")
+                         "--kernel-series", "6.18", "--kernel-source", "lkiuyu",
+                         "--build-date", "12.30.2026")
             self.assertEqual(res.returncode, 0, res.stderr)
-            zip_path = out / "flash-images-jz02v10-linux-6.18.35.zip"
+            new_prefix = "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-6.18.35"
+            zip_path = out / f"{new_prefix}-flash-images.zip"
             self.assertTrue(zip_path.is_file())
-            self.assertFalse((out / "flash-edl-jz02v10-linux-6.18.35.zip").exists())
+            self.assertFalse((out / f"{new_prefix}-flash-edl.zip").exists())
             with zipfile.ZipFile(zip_path) as zf:
                 self.assertEqual(set(zf.namelist()), {"boot.img", "system.img", "README.txt", "SHA256SUMS.txt"})
                 self.assertEqual(zf.read("boot.img"), b"B" * 64)
                 self.assertEqual(zf.read("system.img"), b"S" * 64)
-            notes = (out / "release-notes.md").read_text(encoding="utf-8")
+            notes = (out / f"{new_prefix}-release-notes.md").read_text(encoding="utf-8")
             self.assertIn("仅输出 boot.img / system.img", notes)
-            self.assertIn("flash-images-jz02v10-linux-6.18.35.zip", notes)
-            self.assertIn("仅输出 boot/system", (out / "BUILD-INFO.txt").read_text(encoding="utf-8"))
+            self.assertIn(f"{new_prefix}-flash-images.zip", notes)
+            self.assertIn("仅输出 boot/system", (out / f"{new_prefix}-BUILD-INFO.txt").read_text(encoding="utf-8"))
+
+    def test_invalid_build_date_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td)
+            bin_dir = ws / "bin"
+            bin_dir.mkdir(parents=True)
+            res = run_py("package_firmware.py", "--workspace", str(ws), "--bin-dir", str(bin_dir),
+                         "--out", str(ws / "dist"), "--device", "jz02v10", "--kernel-version", "7.3.11",
+                         "--kernel-series", "7.3", "--kernel-source", "official", "--build-date", "2026-12-30")
+            self.assertEqual(res.returncode, 2)
 
     def test_missing_firmware_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -438,6 +514,411 @@ class MaintenanceTests(unittest.TestCase):
             self.assertTrue((ws / "overlay/msm89xx/patches/001-test.patch").is_file())
             self.assertFalse((ws / "overlay/msm89xx/feeds.conf.default").exists())
             self.assertIn(new_sha, (ws / "overlay/msm89xx/PROVENANCE.md").read_text(encoding="utf-8"))
+
+
+class ResolveDepsTests(unittest.TestCase):
+    PACKAGEINFO = """Package: luci-app-demo
+Section: luci
+Depends: +libc +luci-base +kmod-demo +PACKAGE_OPT:extra-opt +@BUSYBOX_CONFIG_X +!SELINUX:procd +app-with-builtin
+Kernel-Config: 
+@@
+ demo
+
+Package: libc
+Section: libs
+Depends: 
+@@
+
+Package: luci-base
+Section: luci
+Depends: +libc +ip
+@@
+
+Package: kmod-demo
+Section: kernel
+Depends: +kmod-core
+Kernel-Config: CONFIG_DEMO
+@@
+
+Package: kmod-core
+Section: kernel
+Depends: 
+Kernel-Config: CONFIG_CORE
+@@
+
+Package: kmod-builtin
+Section: kernel
+Depends: 
+Kernel-Config: CONFIG_BUILTIN=y
+@@
+
+Package: app-with-builtin
+Section: utils
+Depends: +kmod-builtin
+@@
+
+Package: ip-tiny
+Section: network
+Provides: ip
+Depends: 
+@@
+
+Package: ip-full
+Section: network
+Provides: ip
+Depends: 
+@@
+
+Package: extra-opt
+Section: utils
+Depends: 
+@@
+
+Package: procd
+Section: base-system
+Depends: 
+@@
+
+Package: broken
+Section: utils
+Depends: +no-such-pkg
+@@
+"""
+
+    def _ws(self, td: str) -> Path:
+        ws = Path(td) / "ws"
+        (ws / "openwrt/tmp").mkdir(parents=True)
+        (ws / "openwrt/target/linux/msm89xx").mkdir(parents=True)
+        (ws / "openwrt/target/linux/generic").mkdir(parents=True)
+        (ws / "openwrt/tmp/.packageinfo").write_text(self.PACKAGEINFO, encoding="utf-8")
+        (ws / "openwrt/target/linux/msm89xx/config-7.3").write_text("CONFIG_BUILTIN=y\n", encoding="utf-8")
+        (ws / "openwrt/target/linux/generic/config-7.3").write_text("CONFIG_OTHER=y\n", encoding="utf-8")
+        (ws / "openwrt/.config").write_text(
+            "CONFIG_PACKAGE_luci-app-demo=y\nCONFIG_PACKAGE_libc=y\n"
+            "CONFIG_PACKAGE_luci-base=y\nCONFIG_PACKAGE_kmod-demo=y\nCONFIG_PACKAGE_procd=y\n",
+            encoding="utf-8")
+        (ws / "build/meta").mkdir(parents=True)
+        (ws / "build/meta/requested-packages.json").write_text(json.dumps({
+            "device": "jz02v10", "source": "official", "series": "7.3",
+            "add": ["luci-app-demo", "kmod-builtin"],
+            "explicit_add": ["luci-app-demo"], "remove": [],
+        }), encoding="utf-8")
+        return ws
+
+    def test_closure_selects_packages_kmods_and_virtual_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td)
+            res = run_py("resolve_deps.py", "--workspace", str(ws), "--series", "7.3")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            cfg = (ws / "openwrt/.config").read_text(encoding="utf-8")
+            for pkg in ("kmod-core", "ip-full", "app-with-builtin", "extra-opt"):
+                if pkg == "extra-opt":
+                    continue
+                self.assertIn(f"CONFIG_PACKAGE_{pkg}=y", cfg)
+            self.assertNotIn("CONFIG_PACKAGE_extra-opt=y", cfg)
+            self.assertNotIn("CONFIG_PACKAGE_kmod-builtin=y", cfg)
+            resolved = json.loads((ws / "build/meta/resolved-packages.json").read_text(encoding="utf-8"))
+            self.assertEqual(resolved["builtin_satisfied"], ["kmod-builtin"])
+            self.assertIn("kmod-demo", resolved["kmods"])
+            self.assertIn("kmod-core", resolved["kmods"])
+            self.assertIn("app-with-builtin", resolved["dependencies"])
+            self.assertEqual(resolved["virtual_providers"].get("ip"), "ip-full")
+            self.assertIn("kmod-demo", resolved["required"])
+            self.assertNotIn("kmod-builtin", resolved["required"])
+            self.assertEqual(resolved["missing"], [])
+            self.assertEqual(resolved["kmod_kconfig"]["kmod-demo"], ["CONFIG_DEMO"])
+
+    def test_conditional_dependency_selected_when_condition_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td)
+            cfg_path = ws / "openwrt/.config"
+            cfg_path.write_text(cfg_path.read_text(encoding="utf-8") + "CONFIG_PACKAGE_OPT=y\n", encoding="utf-8")
+            res = run_py("resolve_deps.py", "--workspace", str(ws), "--series", "7.3")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("CONFIG_PACKAGE_extra-opt=y", cfg_path.read_text(encoding="utf-8"))
+
+    def test_missing_dependency_and_blocked_remove_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td)
+            meta_path = ws / "build/meta/requested-packages.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["add"] = ["broken"]
+            meta["explicit_add"] = ["broken"]
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            res = run_py("resolve_deps.py", "--workspace", str(ws), "--series", "7.3")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("no-such-pkg", res.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td)
+            meta_path = ws / "build/meta/requested-packages.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["remove"] = ["kmod-demo"]
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            res = run_py("resolve_deps.py", "--workspace", str(ws), "--series", "7.3")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("kmod-demo", res.stderr)
+
+
+class VerifyManifestTests(unittest.TestCase):
+    def _ws(self, td: str) -> tuple[Path, Path]:
+        ws = Path(td) / "ws"
+        (ws / "build/meta").mkdir(parents=True)
+        (ws / "build/meta/resolved-packages.json").write_text(json.dumps({
+            "required": ["luci-app-demo", "kmod-demo", "kmod-builtin", "libcurl"],
+            "builtin_satisfied": [],
+            "kmod_kconfig": {"kmod-demo": ["CONFIG_DEMO"], "kmod-builtin": ["CONFIG_BUILTIN"]},
+        }), encoding="utf-8")
+        kdir = ws / "openwrt/build_dir/target-aarch64_generic_musl/linux-msm89xx_msm8916/linux-7.3.11"
+        kdir.mkdir(parents=True)
+        (kdir / ".config").write_text("CONFIG_BUILTIN=y\nCONFIG_DEMO=m\n", encoding="utf-8")
+        bin_dir = ws / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "immortalwrt-msm89xx-msm8916-openstick-jz02v10.manifest").write_text(
+            "luci-app-demo - 1.0\nkmod-demo - 7.3.11-r1\nlibcurl4 - 8.24.0-r1\nbase-files - 1\n",
+            encoding="utf-8")
+        return ws, bin_dir
+
+    def test_all_required_packages_present_including_builtin_kmod(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws, bin_dir = self._ws(td)
+            res = run_py("verify_manifest.py", "--workspace", str(ws), "--bin-dir", str(bin_dir),
+                         "--kernel-version", "7.3.11")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("校验通过", res.stdout)
+            check = json.loads((ws / "build/meta/manifest-check.json").read_text(encoding="utf-8"))
+            self.assertEqual(check["builtin_in_kernel"], ["kmod-builtin"])
+            self.assertEqual(check["abi_matched"], {"libcurl": "libcurl4"})
+            self.assertEqual(check["missing"], [])
+
+    def test_missing_package_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws, bin_dir = self._ws(td)
+            manifest = bin_dir / "immortalwrt-msm89xx-msm8916-openstick-jz02v10.manifest"
+            manifest.write_text("base-files - 1\n", encoding="utf-8")
+            res = run_py("verify_manifest.py", "--workspace", str(ws), "--bin-dir", str(bin_dir),
+                         "--kernel-version", "7.3.11")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("luci-app-demo", res.stderr)
+            self.assertIn("kmod-demo", res.stderr)
+            self.assertIn("libcurl", res.stderr)
+            self.assertNotIn("kmod-builtin", res.stderr)
+
+
+class _FakeGitHubState:
+    def __init__(self) -> None:
+        self.releases: dict[str, dict] = {}
+        self.uploads: dict[int, bytes] = {}
+        self.next_release_id = 1
+        self.next_asset_id = 1
+
+
+class _FakeGitHubHandler(http.server.BaseHTTPRequestHandler):
+    state: _FakeGitHubState
+
+    def log_message(self, *args) -> None:  # noqa: ANN002
+        pass
+
+    def _json(self, code: int, obj: dict | list) -> None:
+        data = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
+    def _release(self, release_id: int) -> dict | None:
+        return next((r for r in self.state.releases.values() if r["id"] == release_id), None)
+
+    def _public(self, rel: dict) -> dict:
+        return {k: rel[k] for k in ("id", "tag_name", "name", "body")}
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path.startswith("/repos/o/r/releases/tags/"):
+            tag = urllib.parse.unquote(path.rsplit("/", 1)[1])
+            rel = self.state.releases.get(tag)
+            if not rel:
+                self._json(404, {"message": "Not Found"})
+            else:
+                self._json(200, self._public(rel))
+        elif re.match(r"^/repos/o/r/releases/\d+/assets$", path):
+            rel = self._release(int(path.split("/")[5]))
+            if not rel:
+                self._json(404, {"message": "Not Found"})
+            else:
+                self._json(200, [{"id": a["id"], "name": a["name"], "size": a["size"]} for a in rel["assets"]])
+        elif re.match(r"^/repos/o/r/releases/assets/\d+$", path):
+            asset_id = int(path.rsplit("/", 1)[1])
+            data = self.state.uploads.get(asset_id)
+            if data is None:
+                self._json(404, {"message": "Not Found"})
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        else:
+            self._json(404, {"message": "Not Found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        body = self._body()
+        if path == "/repos/o/r/releases":
+            payload = json.loads(body.decode("utf-8"))
+            tag = payload["tag_name"]
+            if tag in self.state.releases:
+                self._json(422, {"message": "already_exists"})
+                return
+            rel = {
+                "id": self.state.next_release_id, "tag_name": tag,
+                "name": payload.get("name", ""), "body": payload.get("body", ""), "assets": [],
+            }
+            self.state.next_release_id += 1
+            self.state.releases[tag] = rel
+            self._json(201, self._public(rel))
+        elif re.match(r"^/repos/o/r/releases/\d+/assets$", path):
+            rel = self._release(int(path.split("/")[5]))
+            if not rel:
+                self._json(404, {"message": "Not Found"})
+                return
+            name = query.get("name", [""])[0]
+            if any(a["name"] == name for a in rel["assets"]):
+                self._json(422, {"message": "already_exists"})
+                return
+            asset = {"id": self.state.next_asset_id, "name": name, "size": len(body)}
+            self.state.next_asset_id += 1
+            rel["assets"].append(asset)
+            self.state.uploads[asset["id"]] = body
+            self._json(201, asset)
+        else:
+            self._json(404, {"message": "Not Found"})
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        m = re.match(r"^/repos/o/r/releases/(\d+)$", path)
+        rel = self._release(int(m.group(1))) if m else None
+        if not rel:
+            self._json(404, {"message": "Not Found"})
+            return
+        payload = json.loads(self._body().decode("utf-8"))
+        rel["body"] = payload.get("body", rel["body"])
+        rel["name"] = payload.get("name", rel["name"])
+        self._json(200, self._public(rel))
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        m = re.match(r"^/repos/o/r/releases/assets/(\d+)$", path)
+        if not m:
+            self._json(404, {"message": "Not Found"})
+            return
+        asset_id = int(m.group(1))
+        for rel in self.state.releases.values():
+            rel["assets"] = [a for a in rel["assets"] if a["id"] != asset_id]
+        self.state.uploads.pop(asset_id, None)
+        self.send_response(204)
+        self.end_headers()
+
+
+class PublishReleaseTests(unittest.TestCase):
+    def _dist(self, root: Path, date: str, kernel: str) -> Path:
+        d = root / f"dist-{kernel}-{date}"
+        d.mkdir(parents=True)
+        prefix = f"immortalwrt-{date}-msm89xx-msm8916-openstick-jz02v10-linux-{kernel}"
+        (d / f"{prefix}-squashfs-sysupgrade.bin").write_bytes(b"U" * 16)
+        (d / f"{prefix}-flash-edl.zip").write_bytes(b"Z" * 8)
+        (d / f"{prefix}-BUILD-INFO.txt").write_text("info\n", encoding="utf-8")
+        meta = {
+            "device": "jz02v10", "kernel_version": kernel,
+            "kernel_series": kernel.rsplit(".", 1)[0], "kernel_source": "official",
+            "upstream_commit": "a" * 40, "build_time": "2026-12-30 10:00:00 +0800",
+            "prefix": prefix, "sysupgrade": f"{prefix}-squashfs-sysupgrade.bin",
+            "flash_zip": f"{prefix}-flash-edl.zip", "init_summary": "管理地址: http://192.168.10.1/",
+            "packages": {
+                "explicit_add": ["luci-app-ttyd"], "dependencies": ["kmod-tun"],
+                "kmods": ["kmod-tun"], "builtin_satisfied": [], "remove": [],
+            },
+        }
+        (d / f"{prefix}-meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return d
+
+    def test_compose_body_groups_and_sorts_kernels(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        import publish_release  # type: ignore
+
+        metas = [
+            {"kernel_version": "7.4", "kernel_series": "7.4", "kernel_source": "official",
+             "upstream_commit": "b" * 40, "build_time": "2026-12-30 11:00:00 +0800",
+             "prefix": "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.4",
+             "sysupgrade": "f-7.4", "flash_zip": "z-7.4", "init_summary": "管理地址: http://192.168.10.1/",
+             "packages": {"explicit_add": ["luci-app-ttyd"], "dependencies": ["kmod-tun"], "kmods": ["kmod-tun"]}},
+            {"kernel_version": "7.3.11", "kernel_series": "7.3", "kernel_source": "official",
+             "upstream_commit": "a" * 40, "build_time": "2026-12-30 10:00:00 +0800",
+             "prefix": "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11",
+             "sysupgrade": "f-7.3", "flash_zip": "z-7.3", "init_summary": "管理地址: http://192.168.10.1/",
+             "packages": {"explicit_add": ["luci-app-ttyd"], "dependencies": ["kmod-tun"], "kmods": ["kmod-tun"]}},
+        ]
+        assets = [
+            {"name": "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.4-squashfs-sysupgrade.bin", "size": 2048},
+            {"name": "immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin", "size": 1024},
+        ]
+        body = publish_release.compose_release_body("jz02v10", metas, assets)
+        self.assertLess(body.index("## Linux 7.3.11"), body.index("## Linux 7.4"))
+        self.assertIn("immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin", body)
+        self.assertIn("自动补齐依赖（1 个，其中 kmod 1 个）", body)
+        self.assertIn("本 Release 按**机型**聚合", body)
+
+    def test_publish_merges_kernels_into_one_release_and_replaces_old_build(self) -> None:
+        state = _FakeGitHubState()
+        _FakeGitHubHandler.state = state
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeGitHubHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                d7311 = self._dist(root, "12.30.2026", "7.3.11")
+                d74 = self._dist(root, "12.30.2026", "7.4")
+                common = ["--repo", "o/r", "--token", "test-token", "--api-url", base, "--upload-url", base]
+                res = run_py("publish_release.py", "--dist", str(d7311), "--device", "jz02v10",
+                             "--kernel-version", "7.3.11", *common)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                res = run_py("publish_release.py", "--dist", str(d74), "--device", "jz02v10",
+                             "--kernel-version", "7.4", *common)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(list(state.releases), ["msm8916-jz02v10"])
+                rel = state.releases["msm8916-jz02v10"]
+                names = {a["name"] for a in rel["assets"]}
+                self.assertIn("immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin", names)
+                self.assertIn("immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.4-squashfs-sysupgrade.bin", names)
+                self.assertIn("## Linux 7.3.11", rel["body"])
+                self.assertIn("## Linux 7.4", rel["body"])
+
+                # Rebuild 7.3.11 on a later date: old 7.3.11 assets replaced, 7.4 untouched.
+                d7311_new = self._dist(root, "12.31.2026", "7.3.11")
+                res = run_py("publish_release.py", "--dist", str(d7311_new), "--device", "jz02v10",
+                             "--kernel-version", "7.3.11", *common)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(list(state.releases), ["msm8916-jz02v10"])
+                rel = state.releases["msm8916-jz02v10"]
+                names = {a["name"] for a in rel["assets"]}
+                self.assertIn("immortalwrt-12.31.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin", names)
+                self.assertNotIn("immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin", names)
+                self.assertIn("immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.4-squashfs-sysupgrade.bin", names)
+                self.assertIn("12.31.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11", rel["body"])
+                self.assertNotIn("12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11", rel["body"])
+                self.assertIn("## Linux 7.4", rel["body"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

@@ -52,6 +52,8 @@ bash "$WORKSPACE/scripts/diy-part2.sh" > "$log_dir/part2.log" 2>&1
 python3 "$WORKSPACE/scripts/configure_build.py" prepare --workspace "$WORKSPACE" \
   --device "$device" --source "$KERNEL_SOURCE" --series "$KERNEL_SERIES" > "$log_dir/configure.log" 2>&1
 ( cd "$WORKSPACE/openwrt" && make defconfig ) > "$log_dir/defconfig.log" 2>&1
+python3 "$WORKSPACE/scripts/resolve_deps.py" --workspace "$WORKSPACE" \
+  --series "$KERNEL_SERIES" --run-defconfig > "$log_dir/deps.log" 2>&1
 python3 "$WORKSPACE/scripts/configure_build.py" verify --workspace "$WORKSPACE" > "$log_dir/verify.log" 2>&1
 
 if [ "${VALIDATE_KERNEL:-0}" = "1" ]; then

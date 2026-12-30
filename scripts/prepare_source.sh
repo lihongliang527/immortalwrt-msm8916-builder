@@ -69,6 +69,14 @@ if [ "$KERNEL_OVERLAY" = "1" ]; then
     package/base-files/files/etc/rc.button/power 2>/dev/null || true
 fi
 
+if [ "$KERNEL_SOURCE" = "lkiuyu" ] && [ -d "$WORKSPACE/overlay/msm89xx-6x/package" ]; then
+  # 6.x 的 lkiuyu 源码树早于官方将 libffi 迁入 base 的提交，而当前 packages feed 的
+  # glib2 等包仍依赖 libffi；补充官方 libffi 包定义，避免依赖缺失。
+  echo "[source] 应用 overlay/msm89xx-6x 兼容包"
+  cp -a "$WORKSPACE/overlay/msm89xx-6x/package/." package/
+  python3 "$WORKSPACE/scripts/normalize-crlf.py" package/libs/libffi
+fi
+
 # Pin KERNEL_PATCHVER and kernel version/hash metadata.
 target_mk="target/linux/msm89xx/Makefile"
 [ -f "$target_mk" ] || die "找不到 $target_mk"

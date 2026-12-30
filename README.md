@@ -7,10 +7,10 @@
 ## 主要特性
 
 - **内核可选**：`7.3.11`（默认）、`7.4`（自动跟随最新 7.4.x）、`6.18`、`6.12`，并支持手动指定 `7.3.x / 7.4.x` 精确版本。
-- **软件包可增删**：`config/packages.add` / `packages.remove` 持久化配置，或在手动触发时用 `extra_packages` / `remove_packages` 临时覆盖；`defconfig` 后自动校验，未知包名或被强依赖的移除项会直接报错。
+- **软件包可增删**：`config/packages.add` / `packages.remove` 持久化配置，或在手动触发时用 `extra_packages` / `remove_packages` 临时覆盖；新增包会自动解析并补齐其全部依赖（含 kmod、虚拟包与条件依赖），`defconfig` 后校验依赖，编译后再校验固件 manifest，未知包名、缺失依赖或被强依赖的移除项都会直接报错。
 - **第三方插件入口**：可在 `config/feeds-7x.conf` / `feeds-6x.conf` 启用第三方 feed（如 small-package、iStore），也可用 `config/plugins.conf` 直接克隆独立插件仓库。
 - **首启自动初始化**：编译前由 `config/system.conf` 生成首启脚本，自动设置 **Web 管理地址、root 登录密码、Wi-Fi 名称/密码、DNS、时区、UPnP** 等。
-- **产物完整**：Actions Artifacts 与 GitHub Release 同时提供固件镜像、EDL/9008 镜像包、构建信息与 SHA256 校验；7.x 额外提供 `sysupgrade.bin` 系统内升级包。
+- **产物完整且命名规范**：Actions Artifacts 与 GitHub Release 同时提供固件镜像、EDL/9008 镜像包、构建信息与 SHA256 校验；固件按 `immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>-squashfs-<类型>` 命名；同一机型的所有内核版本聚合在**一个 Release**（标签 `msm8916-<device>`）中。
 - **上游自动维护**：`maintenance.yml` 每周检查官方 ImmortalWrt、lkiuyu、覆盖层来源与内核更新；验证通过后自动创建 PR，不直接改 `main`。
 
 ## 支持的内核与机型
@@ -43,15 +43,15 @@
 | `device` | 是 | 机型，默认 `jz02v10` |
 | `kernel_version` | 是 | `7.3.11` / `7.4` / `6.18` / `6.12` |
 | `kernel_override` | 否 | 精确指定 7.3.x / 7.4.x，例如 `7.4.3`、`7.3.12`；留空按预设 |
-| `extra_packages` | 否 | 本次额外追加的包，逗号或空格分隔，例如 `luci-app-ttyd,luci-app-wol` |
+| `extra_packages` | 否 | 本次额外追加的包，逗号或空格分隔，例如 `luci-app-ttyd,luci-app-wol`；其依赖与 kmod 会自动补齐 |
 | `remove_packages` | 否 | 本次额外移除的包，例如 `luci-app-upnp` |
 | `upstream_ref` | 否 | 覆盖上游 commit / branch / tag；留空使用 `config/upstreams.conf` 中的锁定提交 |
-| `create_release` | 否 | 是否在编译成功后创建 GitHub Release，默认开启 |
+| `create_release` | 否 | 是否在编译成功后发布到 GitHub Release（同一机型共用一个 Release），默认开启 |
 
 4. 等待编译完成（通常约 1.5–2 小时，包越多越慢；单任务上限 6 小时）。
-5. 在 **Actions → 本次运行页面 → Artifacts** 下载 `immortalwrt-<device>-linux-<kernel>`；若开启了 Release，也可在 **Releases** 页面下载。
+5. 在 **Actions → 本次运行页面 → Artifacts** 下载 `immortalwrt-<device>-linux-<kernel>`；若开启了 Release，也可在 **Releases → `msm8916-<device>`** 中按 `linux-<内核版本>` 选择对应文件。
 
-> **并行编译**：并发组按“机型 + 内核”拆分，不同 `device` / `kernel_version` 组合可以同时运行；相同组合仍串行，避免 Release tag 与产物冲突。实际并发数受 GitHub 套餐的并发 job 上限约束，同时运行多个编译会成倍消耗 Actions 分钟数（公开仓库标准 runner 免费）。
+> **并行编译**：并发组按“机型 + 内核”拆分，不同 `device` / `kernel_version` 组合可以同时运行；相同组合仍串行。同一机型的不同内核会并行上传到同一个 Release（`msm8916-<device>`）：发布脚本只替换当前内核的旧文件，并按现有附件重新聚合 Release 说明，不会互相覆盖。实际并发数受 GitHub 套餐的并发 job 上限约束，同时运行多个编译会成倍消耗 Actions 分钟数（公开仓库标准 runner 免费）。
 
 也可以用 GitHub CLI 触发：
 
@@ -90,7 +90,7 @@ gh workflow run build.yml \
 - 仓库内只保留 `ChangeMe_*` 占位值。真实密码建议在仓库 **Settings → Secrets and variables → Actions** 新建 Secret：
   - `ROOT_PASSWORD`：覆盖 `config/system.conf` 中的 root 密码；
   - `WIFI_PASSWORD`：覆盖 Wi-Fi 密码。
-- Secret 仅在编译时注入 `scripts/render_init.py`，不会写入日志、`BUILD-INFO.txt` 或 Release 说明。
+- Secret 仅在编译时注入 `scripts/render_init.py`，不会写入日志、`<prefix>-BUILD-INFO.txt` 或 Release 说明。
 - **重要**：无论来自文件还是 Secret，密码最终都会写入固件首启脚本（root 密码与 Wi-Fi 密码需要设备离线可用），拿到固件的人理论上可以提取。**公开仓库若使用真实密码，请关闭 `create_release` 或保持占位值并在首次登录后修改**。
 
 **首启行为**
@@ -123,7 +123,17 @@ luci-app-wol
 
 移除示例：把 `luci-app-upnp` 写入 `config/packages.remove`，或在 `remove_packages` 填 `luci-app-upnp`。如果移除某个应用，它的中文翻译包（如 `luci-i18n-upnp-zh-cn`）会被 `defconfig` 自动取消，构建会给出提示而不报错；若移除的包被其它包强依赖，校验步骤会失败并列出包名。
 
-> 编译流程在 `make defconfig` 之后运行 `scripts/configure_build.py verify`：新增但未选中的包（包名不存在、feed 未启用、依赖不满足）会直接让任务失败，避免“填了包名但固件里没有”的静默问题。
+**依赖自动补齐（新增包与其 kmod）**
+
+当通过 `config/packages.add` 或 workflow `extra_packages` 新增软件包时，编译流程会自动完成依赖闭包：
+
+1. `make defconfig` 生成 `openwrt/tmp/.packageinfo` 包元数据；
+2. `scripts/resolve_deps.py` 从所有已选包出发，递归解析 `Depends`：普通依赖、`kmod-*` 内核模块、虚拟包（如 `wget-any`、`ip`、`miniupnpd` 自动选择已启用或合适的提供者）、`PACKAGE_xxx:dep` 条件依赖；
+3. 缺失的依赖写入 `.config` 并重新 `make defconfig`，循环至闭包稳定；若某个依赖包不存在于已启用 feed，或用户同时把依赖写入 `remove_packages`，任务会直接失败并列出包名；
+4. `scripts/configure_build.py verify` 校验所有根包与自动依赖均已被选中；
+5. 编译完成后 `scripts/verify_manifest.py` 检查固件 manifest：所有根包与依赖（含 kmod，兼容 apk 的 ABI 版本名如 `libcurl` → `libcurl4`，并识别内建进内核的 kmod）必须真实存在于固件中，否则任务失败。
+
+> 因此只需填写想用的顶层包（例如 `luci-app-openclash`），无需手动罗列 `kmod-*` 与库依赖；解析结果会写入 `build/meta/resolved-packages.json`，并记录在 `BUILD-INFO`、Release 说明与 `*-meta.json` 中。若希望显式固定某个虚拟包提供者，可把它（如 `ip-full`）直接写入 `packages.add`。
 
 ### 3. 第三方插件与 feed
 
@@ -187,6 +197,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   └── plugins.conf                  # ★ 独立第三方插件仓库
 ├── files/                            # 静态文件覆盖层（apk/opkg 软件源等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
+├── overlay/msm89xx-6x/               # 6.x 兼容包（补充 lkiuyu 树缺失的 libffi 等定义）
 ├── scripts/
 │   ├── resolve_kernel.py             # 解析内核预设/精确版本与哈希
 │   ├── render_init.py                # 从 system.conf 生成首启脚本
@@ -195,10 +206,13 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── cleanup_feeds.sh              # 清理第三方 feed 冲突基础包
 │   ├── diy-part2.sh                  # 核心补丁、系统默认值、合并覆盖层
 │   ├── configure_build.py            # 生成/校验 .config（机型 + 包增删）
+│   ├── resolve_deps.py               # 解析新增包的传递依赖（含 kmod/虚拟包）并回写 .config
+│   ├── verify_manifest.py            # 编译后校验固件 manifest 包含全部包与依赖
 │   ├── check_upstreams.py            # 维护流程：检查上游/内核/覆盖层更新
 │   ├── apply_updates.py              # 维护流程：更新锁定配置并同步覆盖层
-│   ├── validate_combo.sh             # 维护流程：单组合 feeds/补丁/defconfig 校验
-│   ├── package_firmware.py           # 收集产物、EDL 镜像打包、校验与发布说明
+│   ├── validate_combo.sh             # 维护流程：单组合 feeds/补丁/defconfig/依赖校验
+│   ├── package_firmware.py           # 按规范命名产物、EDL 镜像打包、校验与元数据
+│   ├── publish_release.py            # 按机型聚合发布单一 Release（多内核共用）
 │   ├── install_plugins.py            # plugins.conf 解析与克隆
 │   ├── normalize-crlf.py             # Windows CRLF -> LF 规范化
 │   ├── filter-kconfig-builtin-y.py   # 保持 target 中 =y 的内核选项内建
@@ -219,10 +233,11 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 4. 按内核来源克隆上游并锁定提交：7.x 复制 `overlay/msm89xx` 并规范行尾；6.x 直接使用 lkiuyu 原生 target。
 5. 写入对应 feeds 配置，安装 `plugins.conf` 中的独立插件，更新并安装 feeds，清理冲突包。
 6. 应用核心补丁（7.x：libnftnl / image.mk / mac80211 / builtin-y 优先级）、基础系统默认值，并合并 `files/` 覆盖层。
-7. 生成 `.config`（机型 + 基础包 + 推荐包 + 新增 - 移除），`make defconfig` 后逐项校验。
+7. 生成 `.config`（机型 + 基础包 + 推荐包 + 新增 - 移除），`make defconfig` 后运行 `resolve_deps.py` 补齐全部依赖（含 kmod）并再次 `defconfig`，随后逐项校验。
 8. 预下载并校验内核源码包哈希，下载其余软件包源码。
 9. 并行编译（失败时自动单线程 `V=s` 重试一次并输出错误摘要）。
-10. 整理产物、生成 EDL 镜像包与校验文件，上传 Actions Artifact，按开关创建 Release。
+10. 校验固件 manifest 是否包含所有新增包与自动依赖（含 kmod）。
+11. 按规范重命名产物、生成 EDL 镜像包与校验/元数据文件，上传 Actions Artifact；按开关发布到该机型唯一的 Release（`msm8916-<device>`）。
 
 ## 自动维护（maintenance.yml）
 
@@ -242,9 +257,9 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 
 - **验证与落地流程**：
   1. 在独立分支应用更新并运行全部单元测试；
-  2. 校验 `jz02v10 + 7.3.11`（feeds、补丁、`defconfig`、包校验、内核补丁 `prepare`）；
-  3. 校验 `jz02v10 + 7.4`（feeds、补丁、`defconfig`、包校验）；
-  4. 校验 `jz02v10 + 6.18`（feeds、`defconfig`、包校验）；
+  2. 校验 `jz02v10 + 7.3.11`（feeds、补丁、`defconfig`、依赖闭包、包校验、内核补丁 `prepare`）；
+  3. 校验 `jz02v10 + 7.4`（feeds、补丁、`defconfig`、依赖闭包、包校验）；
+  4. 校验 `jz02v10 + 6.18`（feeds、`defconfig`、依赖闭包、包校验）；
   5. 全部通过后推送 `auto/upstream-maintenance-<日期>-<run>` 分支并创建 PR；任一步失败则创建 Issue 并保留 Actions 日志，**不会修改 `main`**。
 - **合并前建议**：维护流程只做配置/补丁级验证，**不执行完整固件编译**。合并 PR 前请手动触发一次 **Build ImmortalWrt for MSM8916**（默认 `jz02v10 + 7.3.11`）确认产物；需要更严格门禁时，可在仓库分支保护中要求该构建通过。
 - **回滚**：维护 PR 与普通提交一样，可通过 `git revert` 恢复旧锁定值。
@@ -252,19 +267,29 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 ## 获取编译产物
 
 - **Actions Artifacts**：运行页面底部 `immortalwrt-<device>-linux-<version>`，保留 14 天。
-- **GitHub Releases**：`create_release` 开启时自动发布，标签格式 `msm8916-<device>-linux-<version>-<YYYYMMDD-HHMM>`。
-- 产物目录 `dist/` 主要文件：
+- **GitHub Releases**：`create_release` 开启时自动发布。**每个机型一个 Release**，标签为 `msm8916-<device>`（例如 `msm8916-jz02v10`）；同一机型的不同内核版本作为不同附件聚合在同一 Release 中，文件名以 `linux-<内核版本>` 区分。重新编译某个内核时只替换该内核的旧附件，其它内核保持不变。
+- **固件命名规则**（参考 kwrt 命名，并在文件系统后缀前标明内核版本）：
+
+```text
+immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>-squashfs-<类型>
+示例：immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin
+```
+
+其中日期为编译当日（北京时间），`<类型>` 对应 `sysupgrade.bin`、`boot.img`、`system.img` 等。
+
+- 产物目录 `dist/` 主要文件（下表以 `<prefix>` 代表 `immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>`）：
 
 | 文件 | 用途 |
 | --- | --- |
-| `immortalwrt-msm89xx-msm8916-openstick-<device>-squashfs-sysupgrade.bin` | **系统内升级（仅 7.x）**：已运行 OpenWrt/ImmortalWrt 时使用 `sysupgrade`（不保留配置加 `-n`）；6.x 上游 target 只输出 boot/system，不生成此文件 |
-| `...-squashfs-boot.img` / `...-squashfs-system.img` | OpenWrt 原始 boot / system 镜像（7.x 与 6.x 均有） |
-| `flash-edl-<device>-linux-<version>.zip` | **7.x 首次刷入 / 9008 EDL 镜像包**：512 字节对齐的 raw `boot.img`、`rootfs.img` 与说明 |
-| `flash-images-<device>-linux-<version>.zip` | **6.x 镜像包**：原始 `boot.img` 与 `system.img`（该上游 target 的 system 为 sparse 格式，不做二次转换）；按 6.x 对应流程刷写 |
-| `*.manifest`、`config.buildinfo`、`feeds.buildinfo`、`profiles.json`、`sha256sums` | 构建元数据与 OpenWrt 原始校验 |
-| `BUILD-INFO.txt` | 机型、内核、上游提交、初始化摘要（不含密码）、包增删记录 |
-| `release-notes.md` | Release 说明 |
-| `SHA256SUMS.txt` | 整个 `dist/` 的 SHA256 校验清单 |
+| `<prefix>-squashfs-sysupgrade.bin` | **系统内升级（仅 7.x）**：已运行 OpenWrt/ImmortalWrt 时使用 `sysupgrade`（不保留配置加 `-n`）；6.x 上游 target 只输出 boot/system，不生成此文件 |
+| `<prefix>-squashfs-boot.img` / `<prefix>-squashfs-system.img` | OpenWrt 原始 boot / system 镜像（7.x 与 6.x 均有） |
+| `<prefix>-flash-edl.zip` | **7.x 首次刷入 / 9008 EDL 镜像包**：512 字节对齐的 raw `boot.img`、`rootfs.img` 与说明 |
+| `<prefix>-flash-images.zip` | **6.x 镜像包**：原始 `boot.img` 与 `system.img`（该上游 target 的 system 为 sparse 格式，不做二次转换）；按 6.x 对应流程刷写 |
+| `<prefix>.manifest`、`<prefix>-config.buildinfo`、`<prefix>-feeds.buildinfo`、`<prefix>-profiles.json`、`<prefix>-sha256sums` | 构建元数据与 OpenWrt 原始校验 |
+| `<prefix>-BUILD-INFO.txt` | 机型、内核、上游提交、初始化摘要（不含密码）、包增删与自动依赖列表 |
+| `<prefix>-release-notes.md` | 该内核版本的详细构建说明 |
+| `<prefix>-meta.json` | 供 `publish_release.py` 聚合 Release 说明使用的结构化元数据 |
+| `<prefix>-SHA256SUMS.txt` | 该内核版本全部产物的 SHA256 校验清单 |
 
 刷机前请阅读 zip 内 `README.txt`：**首次从原厂 Android 转换前必须完整备份分区，尤其是 `fsc`、`fsg`、`modemst1`、`modemst2` 等基带/射频校准分区**；不同机型的 GPT 与分区偏移不同，请使用与机型匹配的刷机脚本，不要直接套用其它机型的扇区号。
 
@@ -288,12 +313,13 @@ uci show dhcp.@dnsmasq[0]
 ## 注意事项与已知限制
 
 - **社区 target**：`msm89xx` 不是 OpenWrt/ImmortalWrt 官方 target；7.x 依赖 `overlay/msm89xx`，6.x 依赖 `lkiuyu/immortalwrt`。上游或第三方 feed 变动可能导致编译失败；首次建议先编默认的 `jz02v10 + 7.3.11`，再尝试其它组合。
-- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-simadmin`、`luci-app-package-manager` 等 7.x 专属推荐包；其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `flash-images-*.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
+- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-simadmin`、`luci-app-package-manager` 等 7.x 专属推荐包；其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `<prefix>-flash-images.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
 - **内核版本**：7.3/7.4 的补丁集固定来自 `overlay/msm89xx`；选择 `kernel_override` 的更高补丁版本时，内核源码变化可能导致补丁偏移甚至失败，需自行验证。6.x 的版本来自锁定提交与 `kernels.json`。
 - **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。
 - **构建时长**：约 1.5–2 小时；GitHub 单 job 上限 6 小时，超时会失败。免费额度有限，请按需编译。
-- **Release 权限**：若创建 Release 时报 403 / `Resource not accessible by integration`，请到仓库 **Settings → Actions → General → Workflow permissions** 允许 `Read and write permissions`；Artifacts 在 Release 之前的步骤已上传。
+- **Release 权限**：若发布 Release 时报 403 / `Resource not accessible by integration`，请到仓库 **Settings → Actions → General → Workflow permissions** 允许 `Read and write permissions`；Artifacts 在 Release 之前的步骤已上传。
+- **旧 Release 说明**：此前版本按 `msm8916-<device>-linux-<version>-<时间>` 为每个内核单独建 Release；升级后新构建统一进入 `msm8916-<device>`，旧的按内核拆分的 Release 可在 GitHub 上手动删除。
 - **自动维护 PR 权限**：`maintenance.yml` 需要创建分支、Issue 与 PR。若 PR 步骤报 “GitHub Actions is not permitted to create or approve pull requests”，请在 **Settings → Actions → General → Workflow permissions** 同时勾选 **Allow GitHub Actions to create and approve pull requests**；否则更新分支仍会推送，但需要手动开 PR。
 - **刷机风险**：刷机有变砖风险；请先备份原厂全盘与关键分区，刷写过程不要断电。
 
@@ -305,7 +331,7 @@ uci show dhcp.@dnsmasq[0]
 python3 -m unittest discover -s tests -v
 ```
 
-测试覆盖：首启脚本渲染与转义、非法配置拒绝、内核预设/精确版本解析、7.x 与 6.x 配置生成与包校验、产物打包与 512 字节对齐、独立插件安装、上游更新检查与覆盖层同步。
+测试覆盖：首启脚本渲染与转义、非法配置拒绝、内核预设/精确版本解析、7.x 与 6.x 配置生成与包校验、依赖闭包解析（kmod/虚拟包/条件依赖/内建 kmod）、固件 manifest 校验（含 apk ABI 名称）、固件命名与 512 字节对齐打包、单机型 Release 聚合与旧附件替换、独立插件安装、上游更新检查与覆盖层同步。
 
 ## 致谢与许可
 
