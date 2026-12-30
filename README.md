@@ -10,6 +10,7 @@
 - **软件包可增删**：`config/packages.add` / `packages.remove` 持久化配置，或在手动触发时用 `extra_packages` / `remove_packages` 临时覆盖；新增包会自动解析并补齐其全部依赖（含 kmod、虚拟包与条件依赖），`defconfig` 后校验依赖，编译后再校验固件 manifest，未知包名、缺失依赖或被强依赖的移除项都会直接报错。
 - **第三方插件入口**：可在 `config/feeds-7x.conf` / `feeds-6x.conf` 启用第三方 feed（如 small-package、iStore），也可用 `config/plugins.conf` 直接克隆独立插件仓库。
 - **首启自动初始化**：编译前由 `config/system.conf` 生成首启脚本，自动设置 **Web 管理地址、root 登录密码、Wi-Fi 名称/密码、DNS、时区、UPnP** 等。
+- **4G 与短信/VoLTE**：默认包含 ModemManager、QMI 工具、410 模组初始化脚本与 **SimAdmin**（短信收发、VoLTE、通话、通知转发）；7.x 由 openstick 源提供，6.x 由 `config/plugins-6x.conf` 自动引入，并在 LuCI 服务菜单提供“SimAdmin 短信/VoLTE”入口。
 - **产物完整且命名规范**：Actions Artifacts 与 GitHub Release 同时提供固件镜像、EDL/9008 镜像包、构建信息与 SHA256 校验；固件按 `immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>-squashfs-<类型>` 命名；同一机型的所有内核版本聚合在**一个 Release**（标签 `msm8916-<device>`）中。
 - **上游自动维护**：`maintenance.yml` 每周检查官方 ImmortalWrt、lkiuyu、覆盖层来源与内核更新；验证通过后自动创建 PR，不直接改 `main`。
 
@@ -100,6 +101,52 @@ gh workflow run build.yml \
   - `files/etc/hotplug.d/ieee80211/20-custom-wifi`：wcn36xx 的 `radio0` 在开机约 50 秒后才注册，该脚本在 `10-wifi-detect` 之后**一次性**写入 Wi-Fi 国家、信道、HT 模式、SSID、WPA2 密码并重载网络。
 - Wi-Fi 默认值只在首次启动应用一次（通过 `/etc/custom-wifi.pending` 标记）；之后在 LuCI 中修改 Wi-Fi 配置不会被开机覆盖。
 - 若 DNS 使用 `noresolv=1` 后需要让上游 DNS 参与解析，可在设备上执行 `uci delete dhcp.@dnsmasq[0].noresolv && uci commit dhcp && /etc/init.d/dnsmasq restart`。
+
+### 默认固件包含的软件包与功能
+
+默认配置（不修改任何 `packages.add` / `extra_packages`）的固件包含三层软件包：**显式根包**（`config/packages.base` + 对应分支的 `packages.7x` / `packages.6x`）、**自动补齐的传递依赖**（库、LuCI 组件、kmod 等）以及 **target/内核基础包**。
+
+**7.x（7.3.11 / 7.4）显式根包（22 个）**
+
+| 分类 | 软件包 | 作用 |
+| --- | --- | --- |
+| Web 管理 | `luci`、`luci-app-firewall`、`luci-theme-argon`、`luci-i18n-base-zh-cn`、`luci-app-package-manager`、`luci-i18n-package-manager-zh-cn`、`luci-i18n-firewall-zh-cn`、`luci-i18n-argon-config-zh-cn` | 中文 LuCI、Argon 主题与配置、防火墙页面、在线软件包管理 |
+| 4G 模组 | `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init` | 识别与拨号管理 4G 模组，QMI 工具，410 模组启动初始化/APN 激活 |
+| 短信/VoLTE | `luci-app-simadmin` | SimAdmin 控制台：短信收发、VoLTE、通话、eSIM、通知转发 |
+| 网络 | `luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables` | UPnP IGD（nftables 版）与页面 |
+| USB/调试/存储 | `android-tools-adbd`、`kmod-usb-gadget-eth`、`kmod-usb-gadget-ncm`、`kmod-usb-gadget-functionfs`、`gc`、`rootfs-resizer` | USB 网卡（RNDIS/NCM）、ADB 调试、USB Gadget、分区扩容与存储工具 |
+
+自动解析的依赖约 **126 个**（其中 kmod 39 个），主要包括：USB Gadget/复合设备相关 kmod（`kmod-usb-gadget`、`kmod-usb-lib-composite`、`kmod-usb-gadget-serial`、`kmod-usb-gadget-mass-storage`）、防火墙/UPnP kmod（`kmod-nft-*`、`kmod-nf-*`）、ModemManager/QMI 依赖（`libqmi`、`libmbim`、`libqrtr-glib`、`dbus`、`ppp`）、LuCI 运行依赖（`uhttpd`、`rpcd`、`ucode`、`lua` 等）以及 `curl`、`libopenssl`、`zlib`、`libiwinfo` 等库。当前 7.3.11 默认 `.config` 共选中约 **255 个包**（含内核基础包）。
+
+**6.x（6.12 / 6.18）默认配置**
+
+- 基线来自 `config/baseline-6x.config`（约 314 个选中包），再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`luci-app-simadmin`。
+- 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且镜像只输出 `boot.img` / `system.img`。
+- 6.x 默认不含 7.x apk 体系下的 `luci-app-simadmin` 包，本仓库通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 自动引入同一份 SimAdmin，使 6.x 默认固件同样具备短信收发能力。
+
+**可实现的主要功能**
+
+- 中文 Web 后台（LuCI + Argon）管理 LAN/Wi-Fi/防火墙/UPnP/软件包；
+- 4G 模组识别、拨号与网络共享（ModemManager + QMI + `qmi-modem-410-init`）；
+- Wi-Fi 热点（wcn36xx，首启自动写入 SSID/密码/信道/DNS）；
+- USB 网络共享（RNDIS/NCM）、ADB 调试；
+- **短信收发、VoLTE、通话记录、通知转发（SimAdmin）**；
+- 存储自动扩容（`rootfs-resizer`、`gc`、F2FS 内建）。
+
+### 短信收发（SimAdmin）
+
+**默认配置已包含短信收发功能**（7.x 直接包含 `luci-app-simadmin`；6.x 默认配置通过 `config/plugins-6x.conf` + `config/packages.6x` 引入同一份 SimAdmin）。
+
+- **进入方式**：
+  - LuCI 顶部菜单 **服务 → SimAdmin 短信/VoLTE**（本仓库新增的 `files/usr/share/luci/menu.d/luci-app-simadmin.json` + `files/www/luci-static/resources/view/simadmin/overview.js`）；
+  - 或 LuCI **状态 → 概览** 页面底部的 SimAdmin 内嵌面板（包内 `12_simadmin.js`）；
+  - 或直接访问 `http://<管理地址>:3000/`（例如 `http://192.168.10.1:3000/`）。
+- **依赖条件**：`modemmanager`、`qmi-utils`、`curl`、`luci-base` 已随默认固件编译；SimAdmin 通过 ModemManager D-Bus/CLI 操作模组，数据保存在 `/opt/simadmin/data`（SQLite）。
+- **功能范围**：短信会话列表、查看/发送/删除短信、VoLTE 开关、通话记录与拨号、eSIM 管理（硬件支持时）、短信/来电/DDNS/OTA 通知 Webhook 转发、自动化任务、备份恢复。
+- **注意**：
+  - 短信收发要求 SIM 卡已注册到运营商网络；VoLTE 需要运营商与模组支持（默认 `volte.sms_enabled=true`，普通短信不依赖 VoLTE）。
+  - SimAdmin 默认未开启访问密码（`security.password_protection_enabled=false`），建议首次进入后在设置中开启密码保护；端口 3000 仅建议在 LAN 内访问（防火墙默认拒绝 WAN 入站）。
+  - 6.x 引入的 SimAdmin 包源码来自 `xuxin1955/openstick-feeds`，与 7.x 使用的版本一致；若上游更新该目录，下一次编译会自动拉取最新内容。
 
 ### 2. 软件包增删
 
@@ -194,8 +241,9 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── packages.add                  # ★ 自定义新增包
 │   ├── packages.remove               # ★ 自定义移除包
 │   ├── feeds-7x.conf / feeds-6x.conf # feed 源（含第三方插件源示例）
-│   └── plugins.conf                  # ★ 独立第三方插件仓库
-├── files/                            # 静态文件覆盖层（apk/opkg 软件源等）
+│   ├── plugins.conf                  # ★ 独立第三方插件仓库（所有分支）
+│   └── plugins-6x.conf               # 6.x 专用插件（默认引入 SimAdmin 短信/VoLTE）
+├── files/                            # 静态文件覆盖层（apk/opkg 软件源、SimAdmin LuCI 菜单等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
 ├── overlay/msm89xx-6x/               # 6.x 兼容包（补充 lkiuyu 树缺失的 libffi 等定义）
 ├── scripts/
@@ -313,7 +361,7 @@ uci show dhcp.@dnsmasq[0]
 ## 注意事项与已知限制
 
 - **社区 target**：`msm89xx` 不是 OpenWrt/ImmortalWrt 官方 target；7.x 依赖 `overlay/msm89xx`，6.x 依赖 `lkiuyu/immortalwrt`。上游或第三方 feed 变动可能导致编译失败；首次建议先编默认的 `jz02v10 + 7.3.11`，再尝试其它组合。
-- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-simadmin`、`luci-app-package-manager` 等 7.x 专属推荐包；其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `<prefix>-flash-images.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
+- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `<prefix>-flash-images.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）；短信/VoLTE 通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 引入的 SimAdmin 提供，与 7.x 功能一致。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
 - **内核版本**：7.3/7.4 的补丁集固定来自 `overlay/msm89xx`；选择 `kernel_override` 的更高补丁版本时，内核源码变化可能导致补丁偏移甚至失败，需自行验证。6.x 的版本来自锁定提交与 `kernels.json`。
 - **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。

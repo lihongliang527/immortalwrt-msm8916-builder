@@ -1,0 +1,13 @@
+{
+	"admin/services/simadmin": {
+		"title": "SimAdmin 短信/VoLTE",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "simadmin/overview"
+		},
+		"depends": {
+			"fs": { "/opt/simadmin/simadmin": "executable" }
+		}
+	}
+}

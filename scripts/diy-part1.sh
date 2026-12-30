@@ -16,8 +16,15 @@ echo "[part1] feeds 配置: $feeds_conf"
 cp "$feeds_conf" openwrt/feeds.conf.default
 python3 "$WORKSPACE/scripts/normalize-crlf.py" openwrt/feeds.conf.default
 
-# 独立第三方插件（config/plugins.conf）直接进入 openwrt/package/<name>
-python3 "$WORKSPACE/scripts/install_plugins.py" \
-  --config "$WORKSPACE/config/plugins.conf" \
-  --dest "$WORKSPACE/openwrt/package" \
-  --work-dir "$WORKSPACE/build/plugin-src"
+# 独立第三方插件（config/plugins.conf）；6.x 额外叠加 config/plugins-6x.conf
+plugin_configs=("$WORKSPACE/config/plugins.conf")
+if [ "$KERNEL_SOURCE" = "lkiuyu" ] && [ -f "$WORKSPACE/config/plugins-6x.conf" ]; then
+  plugin_configs+=("$WORKSPACE/config/plugins-6x.conf")
+fi
+for plugin_cfg in "${plugin_configs[@]}"; do
+  echo "[part1] 独立插件配置: $plugin_cfg"
+  python3 "$WORKSPACE/scripts/install_plugins.py" \
+    --config "$plugin_cfg" \
+    --dest "$WORKSPACE/openwrt/package" \
+    --work-dir "$WORKSPACE/build/plugin-src"
+done

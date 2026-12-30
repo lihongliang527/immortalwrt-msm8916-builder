@@ -367,6 +367,25 @@ class PackageFirmwareTests(unittest.TestCase):
 
 
 class PluginParserTests(unittest.TestCase):
+    def test_default_configs_include_sms_support(self) -> None:
+        for name in ("packages.7x", "packages.6x"):
+            pkgs = [
+                line.split("#", 1)[0].strip()
+                for line in (REPO / "config" / name).read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertIn("luci-app-simadmin", pkgs, f"{name} 应默认包含 SimAdmin 短信/VoLTE")
+        menu = json.loads((REPO / "files/usr/share/luci/menu.d/luci-app-simadmin.json").read_text(encoding="utf-8"))
+        self.assertIn("admin/services/simadmin", menu)
+        self.assertTrue((REPO / "files/www/luci-static/resources/view/simadmin/overview.js").is_file())
+        for name in ("plugins.conf", "plugins-6x.conf"):
+            sys.path.insert(0, str(SCRIPTS))
+            import install_plugins  # type: ignore
+
+            install_plugins.parse_plugins(REPO / "config" / name)
+        plugins = install_plugins.parse_plugins(REPO / "config/plugins-6x.conf")
+        self.assertEqual([p["name"] for p in plugins], ["luci-app-simadmin"])
+        self.assertEqual(plugins[0]["subdir"], "utils/luci-app-simadmin")
+
     def test_parse_and_install_local_plugin(self) -> None:
         sys.path.insert(0, str(SCRIPTS))
         import install_plugins  # type: ignore
