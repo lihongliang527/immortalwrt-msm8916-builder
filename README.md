@@ -106,7 +106,7 @@ gh workflow run build.yml \
 
 默认配置（不修改任何 `packages.add` / `extra_packages`）的固件包含三层软件包：**显式根包**（`config/packages.base` + 对应分支的 `packages.7x` / `packages.6x`）、**自动补齐的传递依赖**（库、LuCI 组件、kmod 等）以及 **target/内核基础包**。
 
-**7.x（7.3.11 / 7.4）显式根包（22 个）**
+**7.x（7.3.11 / 7.4）显式根包（25 个）**
 
 | 分类 | 软件包 | 作用 |
 | --- | --- | --- |
@@ -115,12 +115,13 @@ gh workflow run build.yml \
 | 短信/VoLTE | `luci-app-simadmin` | SimAdmin 控制台：短信收发、VoLTE、通话、eSIM、通知转发 |
 | 网络 | `luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables` | UPnP IGD（nftables 版）与页面 |
 | USB/调试/存储 | `android-tools-adbd`、`kmod-usb-gadget-eth`、`kmod-usb-gadget-ncm`、`kmod-usb-gadget-functionfs`、`gc`、`rootfs-resizer` | USB 网卡（RNDIS/NCM）、ADB 调试、USB Gadget、分区扩容与存储工具 |
+| 网络加速/终端 | `kmod-tcp-bbr`、`kmod-sched`、`luci-app-ttyd` | 默认启用 BBR + fq 队列；LuCI Web 终端（`ttyd`） |
 
-自动解析的依赖约 **126 个**（其中 kmod 39 个），主要包括：USB Gadget/复合设备相关 kmod（`kmod-usb-gadget`、`kmod-usb-lib-composite`、`kmod-usb-gadget-serial`、`kmod-usb-gadget-mass-storage`）、防火墙/UPnP kmod（`kmod-nft-*`、`kmod-nf-*`）、ModemManager/QMI 依赖（`libqmi`、`libmbim`、`libqrtr-glib`、`dbus`、`ppp`）、LuCI 运行依赖（`uhttpd`、`rpcd`、`ucode`、`lua` 等）以及 `curl`、`libopenssl`、`zlib`、`libiwinfo` 等库。当前 7.3.11 默认 `.config` 共选中约 **255 个包**（含内核基础包）。
+自动解析的依赖约 **132 个**（其中 kmod 43 个），主要包括：USB Gadget/复合设备相关 kmod（`kmod-usb-gadget`、`kmod-usb-lib-composite`、`kmod-usb-gadget-serial`、`kmod-usb-gadget-mass-storage`）、防火墙/UPnP kmod（`kmod-nft-offload`、`kmod-nft-fullcone`、`kmod-nf-*`）、调度器依赖（`kmod-sched-core`、`kmod-lib-textsearch`）、ModemManager/QMI 依赖（`libqmi`、`libmbim`、`libqrtr-glib`、`dbus`、`ppp`）、LuCI 运行依赖（`uhttpd`、`rpcd`、`ucode`、`ttyd` 等）以及 `curl`、`libopenssl`、`zlib`、`libiwinfo` 等库。当前 7.3.11 默认 `.config` 共选中约 **265 个包**（含内核基础包）。
 
 **6.x（6.12 / 6.18）默认配置**
 
-- 基线来自 `config/baseline-6x.config`（约 314 个选中包），再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`luci-app-simadmin`。
+- 基线来自 `config/baseline-6x.config`，再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`odhcp6c`、`odhcpd-ipv6only`、`luci-app-simadmin`；`config/packages.base` 中的 BBR、`kmod-sched`、`luci-app-ttyd` 等所有分支共用包同样生效。当前默认约 **325 个选中包**（含基线、插件与自动依赖）。
 - 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且镜像只输出 `boot.img` / `system.img`。
 - 6.x 默认不含 7.x apk 体系下的 `luci-app-simadmin` 包，本仓库通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 自动引入同一份 SimAdmin，使 6.x 默认固件同样具备短信收发能力。
 
@@ -131,6 +132,8 @@ gh workflow run build.yml \
 - Wi-Fi 热点（wcn36xx，首启自动写入 SSID/密码/信道/DNS）；
 - USB 网络共享（RNDIS/NCM）、ADB 调试；
 - **短信收发、VoLTE、通话记录、通知转发（SimAdmin）**；
+- **BBR 拥塞控制 + fq 队列调度**；原生软件流量分载 / FullCone NAT 由 LuCI 防火墙页面管理；
+- **Web 终端**（LuCI → 系统 → 终端，`luci-app-ttyd`）；
 - 存储自动扩容（`rootfs-resizer`、`gc`、F2FS 内建）。
 
 ### 短信收发（SimAdmin）
@@ -147,6 +150,33 @@ gh workflow run build.yml \
   - 短信收发要求 SIM 卡已注册到运营商网络；VoLTE 需要运营商与模组支持（默认 `volte.sms_enabled=true`，普通短信不依赖 VoLTE）。
   - SimAdmin 默认未开启访问密码（`security.password_protection_enabled=false`），建议首次进入后在设置中开启密码保护；端口 3000 仅建议在 LAN 内访问（防火墙默认拒绝 WAN 入站）。
   - 6.x 引入的 SimAdmin 包源码来自 `xuxin1955/openstick-feeds`，与 7.x 使用的版本一致；若上游更新该目录，下一次编译会自动拉取最新内容。
+
+### 网络加速与 Web 终端
+
+**BBR + fq（默认启用）**
+
+- `config/packages.base` 默认选中 `kmod-tcp-bbr`（BBR 拥塞控制，开机由 `/etc/modules.d` 自动加载 `tcp_bbr`）与 `kmod-sched`（提供 `fq` 等队列调度器，自动加载 `sch_fq`）。
+- `files/etc/sysctl.d/99-bbr.conf` 写入以下 sysctl，开机由 `/etc/init.d/sysctl` 应用：
+  ```text
+  net.core.default_qdisc=fq
+  net.ipv4.tcp_congestion_control=bbr
+  ```
+- `kmod-tcp-bbr` 包自身还会安装 `/etc/sysctl.d/12-tcp-bbr.conf`（仅设置 `tcp_congestion_control=bbr`），`99-bbr.conf` 在其后执行并补充 `fq` 默认队列。
+- 可在设备上用 `sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc` 验证，应输出 `bbr` 与 `fq`。
+
+**原生流量分载 / FullCone NAT（由 LuCI 管理）**
+
+- 7.x 与 6.x 默认已选 `kmod-nft-offload`、`kmod-nft-fullcone`，并使用 ImmortalWrt 的 firewall4 默认配置（`flow_offloading=1`、`flow_offloading_hw=1`、`fullcone=1`、`fullcone6=0`）。
+- 无需安装 TurboACC；所有开关都在 LuCI **网络 → 防火墙 → 常规设置**：
+  - **Routing/NAT Offloading**：`None` / `Software flow offloading` / `Hardware flow offloading`；MSM8916 无硬件 NAT 引擎，建议选择 **Software flow offloading**（若默认硬件分载在实机上出现转发异常，请切到软件分载或 None）。
+  - **Enable FullCone NAT / Enable FullCone NAT6**：直接勾选/取消，由 firewall4 的 `fullcone`/`fullcone6` 生效。
+- 注意：流量分载会绕过部分 netfilter 规则，使用 SQM/QoS、精细流量统计或某些防火墙规则时建议关闭分载。
+
+**Web 终端（ttyd）**
+
+- 所有内核分支默认包含 `luci-app-ttyd`（自动补齐 `ttyd`、`libwebsockets-full`、`libuv` 等依赖）。
+- 入口：LuCI **系统 → 终端**（`luci-app-ttyd` 菜单，页面路径 `ttyd/term`），使用 root 账号与 `config/system.conf` / Secret 设置的 root 密码登录。
+- 安全提示：Web 终端等效于 SSH root shell，请务必修改默认 root 密码，不要将管理端口暴露到公网。
 
 ### 2. 软件包增删
 
@@ -243,7 +273,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   ├── feeds-7x.conf / feeds-6x.conf # feed 源（含第三方插件源示例）
 │   ├── plugins.conf                  # ★ 独立第三方插件仓库（所有分支）
 │   └── plugins-6x.conf               # 6.x 专用插件（默认引入 SimAdmin 短信/VoLTE）
-├── files/                            # 静态文件覆盖层（apk/opkg 软件源、SimAdmin LuCI 菜单等）
+├── files/                            # 静态覆盖层（apk/opkg 软件源、SimAdmin 菜单、BBR sysctl 等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
 ├── overlay/msm89xx-6x/               # 6.x 兼容包（补充 lkiuyu 树缺失的 libffi 等定义）
 ├── scripts/

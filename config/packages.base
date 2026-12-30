@@ -7,3 +7,11 @@ luci-i18n-base-zh-cn
 modemmanager
 qmi-utils
 luci-proto-modemmanager
+
+# 网络加速：BBR 拥塞控制 + fq 队列调度（sysctl 见 files/etc/sysctl.d/99-bbr.conf）
+# 原生 flow offloading / FullCone NAT 由 firewall4 + LuCI 防火墙页面管理，无需 TurboACC。
+kmod-tcp-bbr
+kmod-sched
+
+# Web 终端（LuCI 系统 → 终端）
+luci-app-ttyd

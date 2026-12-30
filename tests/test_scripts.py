@@ -366,6 +366,19 @@ class PackageFirmwareTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
 
 
+class DefaultConfigTests(unittest.TestCase):
+    def test_default_packages_include_bbr_ttyd_and_6x_ipv6(self) -> None:
+        base = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.base").read_text(encoding="utf-8").splitlines()]
+        for pkg in ("kmod-tcp-bbr", "kmod-sched", "luci-app-ttyd"):
+            self.assertIn(pkg, base)
+        pkgs6 = [l.split("#", 1)[0].strip() for l in (REPO / "config/packages.6x").read_text(encoding="utf-8").splitlines()]
+        for pkg in ("odhcp6c", "odhcpd-ipv6only"):
+            self.assertIn(pkg, pkgs6)
+        sysctl = (REPO / "files/etc/sysctl.d/99-bbr.conf").read_text(encoding="utf-8")
+        self.assertIn("net.core.default_qdisc=fq", sysctl)
+        self.assertIn("net.ipv4.tcp_congestion_control=bbr", sysctl)
+
+
 class PluginParserTests(unittest.TestCase):
     def test_default_configs_include_sms_support(self) -> None:
         for name in ("packages.7x", "packages.6x"):

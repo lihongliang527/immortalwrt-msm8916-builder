@@ -5,6 +5,10 @@ luci-i18n-upnp-zh-cn
 miniupnpd-nftables
 luci-i18n-firewall-zh-cn
 
+# IPv6 客户端与 LAN RA/DHCPv6 服务（lkiuyu 6.x 基线未默认选中）
+odhcp6c
+odhcpd-ipv6only
+
 # SimAdmin：VoLTE / 短信收发 / 通话 / eSIM Web 控制台（依赖 modemmanager、qmi-utils、curl）。
 # 包源码由 config/plugins-6x.conf 从 xuxin1955/openstick-feeds 引入。
 luci-app-simadmin
