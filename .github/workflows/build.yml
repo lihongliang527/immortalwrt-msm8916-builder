@@ -10,18 +10,6 @@ on:
         default: jz02v10
         options:
           - jz02v10
-          - ufi003
-          - ufi001c
-          - ufi001b
-          - ufi103s
-          - qrzl903
-          - w001
-          - uz801
-          - mf32
-          - mf601
-          - wf2
-          - sp970v11
-          - sp970v10
       kernel_version:
         description: 'Linux 内核版本（6.12/6.18 用 lkiuyu 原生源码；7.3/7.4 用官方源码 + msm89xx 覆盖层）'
         required: true

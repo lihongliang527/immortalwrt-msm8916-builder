@@ -29,9 +29,9 @@
 
 ### 机型（workflow 的 `device` 选项）
 
-`jz02v10`（默认）、`ufi003`、`ufi001c`、`ufi001b`、`ufi103s`、`qrzl903`、`w001`、`uz801`、`mf32`、`mf601`、`wf2`、`sp970v11`、`sp970v10`
+当前仅保留并默认使用 **`jz02v10`**，对应 target profile 为 `openstick-jz02v10`（target `msm89xx/msm8916`）。
 
-对应 target profile 为 `openstick-<device>`（target `msm89xx/msm8916`）。
+> 上游 target 与构建脚本仍支持其他 `openstick-*` 机型；如需重新开放选择，可在 `.github/workflows/build.yml` 的 `device.options` 中追加对应机型名。
 
 ## 快速开始
 
