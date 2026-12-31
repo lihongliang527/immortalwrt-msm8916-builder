@@ -37,6 +37,17 @@ if [ "$KERNEL_SOURCE" = "lkiuyu" ]; then
     fi
   fi
 
+  # acl 2.4.0 内含与 attr 相同的 gnulib xattrat.c，在 6.12 上同样缺少 struct xattr_args。
+  acl_pkg="feeds/packages/utils/acl"
+  acl_patch="$WORKSPACE/overlay/msm89xx-6x/patches/030-acl-xattrat-older-kernel-headers.patch"
+  if [ -f "$acl_pkg/Makefile" ] && grep -q '^PKG_VERSION:=2\.4\.0$' "$acl_pkg/Makefile" && [ -f "$acl_patch" ]; then
+    mkdir -p "$acl_pkg/patches"
+    if [ ! -f "$acl_pkg/patches/030-acl-xattrat-older-kernel-headers.patch" ]; then
+      cp "$acl_patch" "$acl_pkg/patches/"
+      echo "[part2] acl 2.4.0: 已添加旧内核头文件 xattrat 兼容补丁"
+    fi
+  fi
+
   # 6.18：kmod-nf-ipt 与 kmod-iptables 重复安装 ip_tables.ko / x_tables.ko，opkg 安装阶段会报文件冲突；
   # 让 kmod-iptables 仅保留 KCONFIG 作用，模块仍由 kmod-nf-ipt 提供（6.12 不涉及该分支）。
   if [ "$KERNEL_SERIES" != "6.12" ] && grep -q 'LINUX_DIR)/net/ipv4/netfilter/ip_tables.ko' package/kernel/linux/modules/netfilter.mk; then

@@ -1,0 +1,58 @@
+From: ImmortalWrt MSM8916 builder <noreply@example.invalid>
+Subject: [PATCH] libmisc: xattrat: support older kernel headers lacking struct xattr_args
+
+acl 2.4.0 ships the same gnulib xattrat.c as attr 2.6.0.  getxattrat()/
+setxattrat() and struct xattr_args were introduced in Linux 6.13, but musl
+already exposes __NR_getxattrat/__NR_setxattrat when compiling against older
+kernel headers (such as Linux 6.12), where <linux/xattr.h> does not define
+struct xattr_args yet, causing a compile error.
+
+Only compile the xattrat wrappers when the kernel headers are new enough
+to provide struct xattr_args; otherwise fall back to ENOSYS as before.
+
+---
+--- a/libmisc/xattrat.c
++++ b/libmisc/xattrat.c
+@@ -18,6 +18,7 @@
+ */
+ 
+ #include "config.h"
++#include <linux/version.h>
+ #include <linux/xattr.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+@@ -25,6 +26,16 @@
+ 
+ #include "xattrat.h"
+ 
++/*
++ * getxattrat()/setxattrat() and struct xattr_args were introduced in Linux 6.13.
++ * musl provides the __NR_* syscall numbers even when building against older
++ * kernel headers (e.g. Linux 6.12), where struct xattr_args is not defined.
++ */
++#if defined(__NR_getxattrat) && defined(LINUX_VERSION_CODE) && \
++    LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
++#define ATTR_HAVE_XATTR_ARGS 1
++#endif
++
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
+ #include "xattrat.h"
+@@ -33,7 +44,7 @@
+ getxattrat(int dirfd, const char *path, int at_flags, const char *name,
+ 	   void *value, size_t size)
+ {
+-#ifdef __NR_getxattrat
++#ifdef ATTR_HAVE_XATTR_ARGS
+ 	struct xattr_args uargs = {
+ 		.value = (unsigned long)value,
+ 		.size = size,
+@@ -51,7 +62,7 @@
+ setxattrat(int dirfd, const char *path, int at_flags, const char *name,
+ 	   const void *value, size_t size, int flags)
+ {
+-#ifdef __NR_setxattrat
++#ifdef ATTR_HAVE_XATTR_ARGS
+ 	struct xattr_args uargs = {
+ 		.value = (unsigned long)value,
+ 		.size = size,

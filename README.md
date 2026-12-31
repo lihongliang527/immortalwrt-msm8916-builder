@@ -291,7 +291,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   └── plugins-6x.conf               # 6.x 专用插件（默认引入 SimAdmin 短信/VoLTE）
 ├── files/                            # 静态覆盖层（apk/opkg 软件源、SimAdmin 菜单、BBR sysctl 等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
-├── overlay/msm89xx-6x/               # 6.x 兼容层（libffi 包定义、attr 旧内核头文件补丁等）
+├── overlay/msm89xx-6x/               # 6.x 兼容层（libffi 包定义、attr/acl 旧内核头文件补丁、iptables 模块冲突补丁等）
 ├── scripts/
 │   ├── resolve_kernel.py             # 解析内核预设/精确版本与哈希
 │   ├── render_init.py                # 从 system.conf 生成首启脚本
@@ -411,7 +411,7 @@ uci show dhcp.@dnsmasq[0]
 - **社区 target**：`msm89xx` 不是 OpenWrt/ImmortalWrt 官方 target；7.x 依赖 `overlay/msm89xx`，6.x 依赖 `lkiuyu/immortalwrt`。上游或第三方 feed 变动可能导致编译失败；首次建议先编默认的 `jz02v10 + 7.3.11`，再尝试其它组合。
 - **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且其上游镜像规则只生成 `*-ext4-boot.img.gz` / `*-ext4-system.img.gz`（无 `sysupgrade.bin`，`system.img` 解压后为 sparse 格式，以 `<prefix>-flash-images.zip` 解压打包，不按 7.x 的 raw rootfs 方式对齐）；短信/VoLTE 通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 引入的 SimAdmin 提供，与 7.x 功能一致。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
 - **内核版本**：7.3/7.4 的补丁集固定来自 `overlay/msm89xx`；选择 `kernel_override` 的更高补丁版本时，内核源码变化可能导致补丁偏移甚至失败，需自行验证。6.x 的版本来自锁定提交与 `kernels.json`。
-- **6.12 的 attr 兼容补丁**：Linux 6.13 才引入 `struct xattr_args`，而 musl 已提供 `__NR_getxattrat/__NR_setxattrat`，导致当前 `packages` feed 的 `attr 2.6.0` 在 6.12 上编译失败。`diy-part2.sh` 会为 lkiuyu 分支自动注入 `overlay/msm89xx-6x/patches/010-attr-xattrat-older-kernel-headers.patch`（仅在 `PKG_VERSION:=2.6.0` 时添加，补丁按 `LINUX_VERSION_CODE >= 6.13` 自动启用，6.18/7.x 行为不变）。
+- **6.12 的 attr / acl 兼容补丁**：Linux 6.13 才引入 `struct xattr_args`，而 musl 已提供 `__NR_getxattrat/__NR_setxattrat`，导致当前 `packages` feed 的 `attr 2.6.0` 与 `acl 2.4.0`（内含同一份 gnulib `libmisc/xattrat.c`）在 6.12 上编译失败。`diy-part2.sh` 会为 lkiuyu 分支自动注入 `overlay/msm89xx-6x/patches/010-attr-xattrat-older-kernel-headers.patch` 与 `030-acl-xattrat-older-kernel-headers.patch`（仅在对应 `PKG_VERSION` 匹配时添加，补丁按 `LINUX_VERSION_CODE >= 6.13` 自动启用，6.18/7.x 行为不变）。
 - **6.18 的 iptables 模块冲突补丁**：lkiuyu 的 `netfilter.mk` 中 `kmod-nf-ipt` 依赖 `kmod-iptables`，但两个包都安装 `ip_tables.ko` / `x_tables.ko`，导致 `package/install` 阶段 opkg 报 `check_data_file_clashes`（退出码 255）。`diy-part2.sh` 在非 6.12 的 lkiuyu 构建中应用 `overlay/msm89xx-6x/patches/020-netfilter-drop-duplicate-iptables-files.patch`：`kmod-iptables` 仅保留 legacy KCONFIG 作用，模块由 `kmod-nf-ipt` 统一提供并自动加载。
 - **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。

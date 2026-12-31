@@ -413,6 +413,13 @@ class DefaultConfigTests(unittest.TestCase):
         diy2 = (REPO / "scripts/diy-part2.sh").read_text(encoding="utf-8")
         self.assertIn("010-attr-xattrat-older-kernel-headers.patch", diy2)
         self.assertIn("PKG_VERSION:=2\\.6\\.0", diy2)
+        acl_patch = REPO / "overlay/msm89xx-6x/patches/030-acl-xattrat-older-kernel-headers.patch"
+        self.assertTrue(acl_patch.is_file())
+        acl_text = acl_patch.read_text(encoding="utf-8")
+        self.assertIn("ATTR_HAVE_XATTR_ARGS", acl_text)
+        self.assertIn("KERNEL_VERSION(6, 13, 0)", acl_text)
+        self.assertIn("030-acl-xattrat-older-kernel-headers.patch", diy2)
+        self.assertIn("PKG_VERSION:=2\\.4\\.0", diy2)
 
     def test_6x_netfilter_patch_for_duplicate_iptables_modules(self) -> None:
         patch = REPO / "overlay/msm89xx-6x/patches/020-netfilter-drop-duplicate-iptables-files.patch"
