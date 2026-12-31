@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import gzip
 import http.server
 import io
 import json
@@ -327,14 +328,17 @@ class PackageFirmwareTests(unittest.TestCase):
             self.assertIn(f"{prefix}-meta.json", sums)
             self.assertNotIn(f"{prefix}-SHA256SUMS.txt", sums)
 
-    def test_6x_without_sysupgrade_succeeds(self) -> None:
+    def test_6x_ext4_gzip_without_sysupgrade_succeeds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = self._ws(td)
             bin_dir = ws / "bin"
             bin_dir.mkdir(parents=True)
-            prefix = "immortalwrt-msm89xx-msm8916-openstick-jz02v10-squashfs"
-            (bin_dir / f"{prefix}-boot.img").write_bytes(b"B" * 64)
-            (bin_dir / f"{prefix}-system.img").write_bytes(b"S" * 64)
+            old_prefix = "immortalwrt-msm89xx-msm8916-openstick-jz02v10"
+            boot_raw = b"B" * 64
+            system_raw = b"S" * 64
+            (bin_dir / f"{old_prefix}-ext4-boot.img.gz").write_bytes(gzip.compress(boot_raw))
+            (bin_dir / f"{old_prefix}-ext4-system.img.gz").write_bytes(gzip.compress(system_raw))
+            (bin_dir / f"{old_prefix}.manifest").write_text("base-files - 1\n", encoding="utf-8")
             out = ws / "dist"
             res = run_py("package_firmware.py", "--workspace", str(ws), "--bin-dir", str(bin_dir),
                          "--out", str(out), "--device", "jz02v10", "--kernel-version", "6.18.35",
@@ -345,12 +349,18 @@ class PackageFirmwareTests(unittest.TestCase):
             zip_path = out / f"{new_prefix}-flash-images.zip"
             self.assertTrue(zip_path.is_file())
             self.assertFalse((out / f"{new_prefix}-flash-edl.zip").exists())
+            self.assertTrue((out / f"{new_prefix}-ext4-boot.img.gz").is_file())
+            self.assertTrue((out / f"{new_prefix}-ext4-system.img.gz").is_file())
             with zipfile.ZipFile(zip_path) as zf:
                 self.assertEqual(set(zf.namelist()), {"boot.img", "system.img", "README.txt", "SHA256SUMS.txt"})
-                self.assertEqual(zf.read("boot.img"), b"B" * 64)
-                self.assertEqual(zf.read("system.img"), b"S" * 64)
+                self.assertEqual(zf.read("boot.img"), boot_raw)
+                self.assertEqual(zf.read("system.img"), system_raw)
+            meta = json.loads((out / f"{new_prefix}-meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["boot_image"], f"{new_prefix}-ext4-boot.img.gz")
+            self.assertEqual(meta["system_image"], f"{new_prefix}-ext4-system.img.gz")
+            self.assertEqual(meta["naming_example"], f"{new_prefix}-ext4-boot.img.gz")
             notes = (out / f"{new_prefix}-release-notes.md").read_text(encoding="utf-8")
-            self.assertIn("仅输出 boot.img / system.img", notes)
+            self.assertIn("-ext4-boot.img.gz", notes)
             self.assertIn(f"{new_prefix}-flash-images.zip", notes)
             self.assertIn("仅输出 boot/system", (out / f"{new_prefix}-BUILD-INFO.txt").read_text(encoding="utf-8"))
 
@@ -393,6 +403,24 @@ class DefaultConfigTests(unittest.TestCase):
         sysctl = (REPO / "files/etc/sysctl.d/99-bbr.conf").read_text(encoding="utf-8")
         self.assertIn("net.core.default_qdisc=fq", sysctl)
         self.assertIn("net.ipv4.tcp_congestion_control=bbr", sysctl)
+
+    def test_6x_attr_patch_for_older_kernel_headers(self) -> None:
+        patch = REPO / "overlay/msm89xx-6x/patches/010-attr-xattrat-older-kernel-headers.patch"
+        self.assertTrue(patch.is_file())
+        text = patch.read_text(encoding="utf-8")
+        self.assertIn("ATTR_HAVE_XATTR_ARGS", text)
+        self.assertIn("KERNEL_VERSION(6, 13, 0)", text)
+        diy2 = (REPO / "scripts/diy-part2.sh").read_text(encoding="utf-8")
+        self.assertIn("010-attr-xattrat-older-kernel-headers.patch", diy2)
+        self.assertIn("PKG_VERSION:=2\\.6\\.0", diy2)
+
+    def test_6x_netfilter_patch_for_duplicate_iptables_modules(self) -> None:
+        patch = REPO / "overlay/msm89xx-6x/patches/020-netfilter-drop-duplicate-iptables-files.patch"
+        self.assertTrue(patch.is_file())
+        text = patch.read_text(encoding="utf-8")
+        self.assertIn("FILES:=", text)
+        self.assertIn("ip_tables.ko", text)
+        self.assertIn("020-netfilter-drop-duplicate-iptables-files.patch", (REPO / "scripts/diy-part2.sh").read_text(encoding="utf-8"))
 
 
 class PluginParserTests(unittest.TestCase):

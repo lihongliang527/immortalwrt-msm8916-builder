@@ -1,0 +1,28 @@
+From: ImmortalWrt MSM8916 builder <noreply@example.invalid>
+Subject: [PATCH] netfilter: stop kmod-iptables from duplicating kmod-nf-ipt modules
+
+On kernel 6.18 lkiuyu netfilter.mk makes kmod-nf-ipt depend on
+kmod-iptables and kmod-iptables also installs ip_tables.ko and
+x_tables.ko, which kmod-nf-ipt already ships via NF_IPT-m.  The two
+packages then clash in package/install (opkg returns 255):
+
+  check_data_file_clashes: Package kmod-nf-ipt wants to install
+  .../ip_tables.ko but that file is already provided by kmod-iptables
+
+Keep kmod-iptables as a hidden KCONFIG carrier (legacy xtables symbols)
+but let kmod-nf-ipt own and autoload the modules.
+
+---
+--- a/package/kernel/linux/modules/netfilter.mk
++++ b/package/kernel/linux/modules/netfilter.mk
+@@ -63,10 +63,6 @@
+ 	CONFIG_BRIDGE_NF_EBTABLES_LEGACY
+   HIDDEN:=1
+   DEPENDS:=@!LINUX_6_12
+-  FILES:= \
+-	$(LINUX_DIR)/net/ipv4/netfilter/ip_tables.ko \
+-	$(LINUX_DIR)/net/netfilter/x_tables.ko
+-  AUTOLOAD:=$(call AutoProbe,$(notdir ip_tables x_tables))
+ endef
+ 
+ $(eval $(call KernelPackage,iptables))

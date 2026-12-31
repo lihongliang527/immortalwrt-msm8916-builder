@@ -240,8 +240,8 @@ jobs:
             echo "::warning::并行编译失败，使用单线程 V=s 重试（可能较慢）"
             if ! make -j1 V=s > ../build/compile-retry.log 2>&1; then
               echo "::error::编译失败，错误摘要如下"
-              grep -nE 'make\[[0-9]+\]: \*\*\*|Error [0-9]+$|error:|fatal error:|No rule to make target' ../build/compile-retry.log | tail -40 || true
-              tail -n 100 ../build/compile-retry.log
+              grep -nE 'make\[[0-9]+\]: \*\*\*|Error [0-9]+$|error:|fatal error:|No rule to make target|Collected errors|check_data_file_clashes|pkg_run_script|postinst script|ERROR: package/.*failed to build|No space left on device' ../build/compile-retry.log | tail -40 || true
+              tail -n 120 ../build/compile-retry.log
               exit 1
             fi
           fi

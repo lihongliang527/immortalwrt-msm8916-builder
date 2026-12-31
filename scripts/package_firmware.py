@@ -17,6 +17,7 @@ No password or secret is written to any output file.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -50,15 +51,15 @@ EDL_README = """EDL / 9008 镜像包说明
   sha256sum -c SHA256SUMS.txt
 
 系统内升级若提供 *-squashfs-sysupgrade.bin，请优先使用该文件；
-若为 6.x 分支则只有 boot.img / system.img，请使用对应镜像包按该分支流程刷写。
+若为 6.x 分支则上游只生成 ext4-boot.img.gz / ext4-system.img.gz，请使用对应镜像包按该分支流程刷写。
 """
 
 SPARSE_README = """6.x 镜像包说明
 ===============
 
-本压缩包为 lkiuyu/immortalwrt 原生 msm89xx target 的原始输出：
-  - boot.img
-  - system.img（该 target 会经 sparse-img 处理，为 Android sparse 格式）
+本压缩包由 lkiuyu/immortalwrt 原生 msm89xx target 的输出解压得到：
+  - boot.img（由 *-ext4-boot.img.gz 解压）
+  - system.img（由 *-ext4-system.img.gz 解压；该 target 会经 sparse-img 处理，为 Android sparse 格式）
 
 请使用与该 target 匹配的刷机流程与工具（例如社区 fastboot / EDL 工具链），
 不要把它当作 7.x 的 raw rootfs.img 直接按固定偏移写入。
@@ -118,29 +119,53 @@ def renamed_output_name(name: str, old_prefix: str, new_prefix: str) -> str:
     return f"{new_prefix}-{name}"
 
 
+def read_image_bytes(path: Path) -> bytes:
+    """Read an image, decompressing gzip outputs such as *-ext4-boot.img.gz."""
+    data = path.read_bytes()
+    if data[:2] == b"\x1f\x8b":
+        return gzip.decompress(data)
+    return data
+
+
 def find_output(bin_dir: Path, device: str) -> tuple[Path, Path, Path | None]:
     """Find boot/system images (required) and sysupgrade.bin (optional).
 
-    7.x target outputs boot.img + system.img + sysupgrade.bin; lkiuyu 6.x target
-    only outputs boot.img + system.img, so sysupgrade is optional.
+    7.x target outputs *-squashfs-boot.img, *-squashfs-system.img and
+    *-squashfs-sysupgrade.bin. lkiuyu 6.x target uses ext4 rootfs with gzip
+    and outputs *-ext4-boot.img.gz / *-ext4-system.img.gz (no sysupgrade.bin).
     """
     prefix = f"immortalwrt-{TARGET}-{SUBTARGET}-openstick-{device}"
-    boot = bin_dir / f"{prefix}-squashfs-boot.img"
-    system = bin_dir / f"{prefix}-squashfs-system.img"
-    sysupgrade = bin_dir / f"{prefix}-squashfs-sysupgrade.bin"
-    if not boot.is_file() or not system.is_file():
-        boots = sorted(bin_dir.glob(f"*openstick-{device}-*squashfs-boot.img"))
-        systems = sorted(bin_dir.glob(f"*openstick-{device}-*squashfs-system.img"))
-        if boots and systems:
-            boot, system = boots[0], systems[0]
-    if not boot.is_file() or not system.is_file():
+
+    def first(paths: list[str]) -> Path | None:
+        for pattern in paths:
+            hits = sorted(bin_dir.glob(pattern))
+            if hits:
+                return hits[0]
+        return None
+
+    boot = first([
+        f"{prefix}-squashfs-boot.img",
+        f"{prefix}-ext4-boot.img.gz",
+        f"{prefix}-ext4-boot.img",
+        f"*openstick-{device}-*-boot.img.gz",
+        f"*openstick-{device}-*-boot.img",
+    ])
+    system = first([
+        f"{prefix}-squashfs-system.img",
+        f"{prefix}-ext4-system.img.gz",
+        f"{prefix}-ext4-system.img",
+        f"*openstick-{device}-*-system.img.gz",
+        f"*openstick-{device}-*-system.img",
+    ])
+    sysupgrade = first([
+        f"{prefix}-squashfs-sysupgrade.bin",
+        f"*openstick-{device}-*-sysupgrade.bin",
+    ])
+    if not boot or not system:
         raise FileNotFoundError(
             f"在 {bin_dir} 中找不到 {device} 的完整产物（boot.img / system.img）；"
             f"实际文件: {', '.join(sorted(p.name for p in bin_dir.iterdir() if p.is_file())) or '空'}"
         )
-    if not sysupgrade.is_file():
-        upgrades = sorted(bin_dir.glob(f"*openstick-{device}-*squashfs-sysupgrade.bin"))
-        sysupgrade = upgrades[0] if upgrades else None
     return boot, system, sysupgrade
 
 
@@ -199,14 +224,14 @@ def main() -> int:
             renamed[item.name] = new_name
 
     sysupgrade_new = renamed.get(sysupgrade.name) if sysupgrade else None
-    boot_new = renamed.get(boot.name, f"{prefix}-squashfs-boot.img")
-    system_new = renamed.get(system.name, f"{prefix}-squashfs-system.img")
+    boot_new = renamed.get(boot.name, boot.name)
+    system_new = renamed.get(system.name, system.name)
 
     # 7.x（official + overlay）输出 raw rootfs，生成 512 字节对齐的 EDL 镜像包；
     # 6.x（lkiuyu 原生 target）的 system.img 为 sparse 格式，原样打包，不做 raw 对齐。
     if args.kernel_source == "official":
-        boot_padded = pad_to_512(boot.read_bytes())
-        rootfs_padded = pad_to_512(system.read_bytes())
+        boot_padded = pad_to_512(read_image_bytes(boot))
+        rootfs_padded = pad_to_512(read_image_bytes(system))
         boot_hash = hashlib.sha256(boot_padded).hexdigest()
         rootfs_hash = hashlib.sha256(rootfs_padded).hexdigest()
         zip_name = f"{prefix}-flash-edl.zip"
@@ -218,12 +243,12 @@ def main() -> int:
             zf.writestr("README.txt", EDL_README)
             zf.writestr("SHA256SUMS.txt", f"{boot_hash}  boot.img\n{rootfs_hash}  rootfs.img\n")
     else:
-        boot_bytes = boot.read_bytes()
-        system_bytes = system.read_bytes()
+        boot_bytes = read_image_bytes(boot)
+        system_bytes = read_image_bytes(system)
         boot_hash = hashlib.sha256(boot_bytes).hexdigest()
         system_hash = hashlib.sha256(system_bytes).hexdigest()
         zip_name = f"{prefix}-flash-images.zip"
-        zip_label = "6.x 镜像包（原始 boot.img + system.img）"
+        zip_label = "6.x 镜像包（解压后的 boot.img + system.img）"
         zip_path = out / zip_name
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             zf.writestr("boot.img", boot_bytes)
@@ -247,6 +272,8 @@ def main() -> int:
     naming_example = (
         f"{BRAND}-{build_date}-{TARGET}-{SUBTARGET}-openstick-{args.device}"
         f"-linux-{args.kernel_version}-squashfs-sysupgrade.bin"
+        if sysupgrade_new
+        else boot_new
     )
     info_lines = [
         "ImmortalWrt MSM8916 固件构建信息",
@@ -271,7 +298,7 @@ def main() -> int:
         f"  移除 ({len(requested.get('remove', []))}): {', '.join(requested.get('remove', [])) or '无'}",
         "",
         "主要文件:",
-        f"  系统内升级: {sysupgrade_new or '未生成（该上游 target 仅输出 boot/system，请使用 6.x 镜像包）'}",
+        f"  系统内升级: {sysupgrade_new or '未生成（该上游 target 仅输出 boot/system（ext4 *.img.gz），请使用 6.x 镜像包）'}",
         f"  {zip_label}: {zip_name}",
         f"  OpenWrt 原始产物: {boot_new}, {system_new}",
     ]
@@ -291,7 +318,7 @@ def main() -> int:
         (
             f"| 系统内升级包 | `{sysupgrade_new}` |"
             if sysupgrade_new
-            else "| 系统内升级包 | 该分支仅输出 boot.img / system.img，请使用 6.x 镜像包 |"
+            else "| 系统内升级包 | 该分支仅输出 `-ext4-boot.img.gz` / `-ext4-system.img.gz`（无 `sysupgrade.bin`），请使用 6.x 镜像包 |"
         ),
         f"| {zip_label} | `{zip_name}` |",
         "",
@@ -315,12 +342,12 @@ def main() -> int:
         (
             "1. 已运行 ImmortalWrt/OpenWrt 的设备：下载 `*-squashfs-sysupgrade.bin` 后在设备上执行 `sysupgrade`（不保留配置加 `-n`）。"
             if sysupgrade_new
-            else "1. 本分支（6.x）仅生成 `boot.img` / `system.img`，没有 `sysupgrade.bin`；请使用下方镜像包，或按设备当前系统的升级方式处理。"
+            else "1. 本分支（6.x，ext4 rootfs）上游输出为 `-ext4-boot.img.gz` / `-ext4-system.img.gz`，没有 `sysupgrade.bin`；请使用下方镜像包（内含解压后的 `boot.img` 与 `system.img`），或按设备当前系统的升级方式处理。"
         ),
         (
             f"2. 首次刷入或需要 EDL/9008：下载 `{zip_name}`，内含 512 字节对齐的 `boot.img`、`rootfs.img` 与说明；刷前务必先备份原厂分区，尤其是基带校准分区。"
             if args.kernel_source == "official"
-            else f"2. 6.x 分支请下载 `{zip_name}`，内含原始 `boot.img` 与 `system.img`（sparse 格式）；请按 lkiuyu/openstick target 的刷机流程使用，刷前务必先备份原厂分区，尤其是基带校准分区。"
+            else f"2. 6.x 分支请下载 `{zip_name}`，内含解压后的 `boot.img` 与 `system.img`（`system.img` 为 Android sparse 格式）；请按 lkiuyu/openstick target 的刷机流程使用，刷前务必先备份原厂分区，尤其是基带校准分区。"
         ),
         f"3. 完整校验值见 `{prefix}-SHA256SUMS.txt`；原始产物与元数据见 Actions Artifacts。",
         "",

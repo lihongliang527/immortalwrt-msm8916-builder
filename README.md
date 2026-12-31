@@ -123,7 +123,7 @@ gh workflow run build.yml \
 **6.x（6.12 / 6.18）默认配置**
 
 - 基线来自 `config/baseline-6x.config`，再叠加 `config/packages.6x`：`luci-app-upnp`、`luci-i18n-upnp-zh-cn`、`miniupnpd-nftables`、`luci-i18n-firewall-zh-cn`、`odhcp6c`、`odhcpd-ipv6only`、`luci-app-simadmin`；`config/packages.base` 中的 LuCI 组件、7Dollar 主题、BBR、`kmod-sched`、`luci-app-ttyd` 等所有分支共用包同样生效。当前默认约 **317 个选中包**（含基线、插件与自动依赖）。
-- 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `gc` 等 7.x 专属推荐包，且镜像只输出 `boot.img` / `system.img`。
+- 默认已包含 `modemmanager`、`qmi-utils`、`luci-proto-modemmanager`、`qmi-modem-410-init`、`openstick-tweaks`、`android-tools-adbd`、`adb`、`rootfs-resizer` 等；与 7.x 的主要差异是使用 opkg 源、无 `gc` 等 7.x 专属推荐包，且镜像输出为 ext4 rootfs 的 `*-ext4-boot.img.gz` / `*-ext4-system.img.gz`（gzip 压缩）。
 - 6.x 默认不含 7.x apk 体系下的 `luci-app-simadmin` 包，本仓库通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 自动引入同一份 SimAdmin，使 6.x 默认固件同样具备短信收发能力；主题同样只保留 7Dollar。
 
 **可实现的主要功能**
@@ -291,7 +291,7 @@ luci-app-openclash|https://github.com/vernesong/OpenClash.git|master|luci-app-op
 │   └── plugins-6x.conf               # 6.x 专用插件（默认引入 SimAdmin 短信/VoLTE）
 ├── files/                            # 静态覆盖层（apk/opkg 软件源、SimAdmin 菜单、BBR sysctl 等）
 ├── overlay/msm89xx/                  # 7.x 社区 msm89xx target/package/toolchain/补丁
-├── overlay/msm89xx-6x/               # 6.x 兼容包（补充 lkiuyu 树缺失的 libffi 等定义）
+├── overlay/msm89xx-6x/               # 6.x 兼容层（libffi 包定义、attr 旧内核头文件补丁等）
 ├── scripts/
 │   ├── resolve_kernel.py             # 解析内核预设/精确版本与哈希
 │   ├── render_init.py                # 从 system.conf 生成首启脚本
@@ -370,16 +370,17 @@ immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>
 示例：immortalwrt-12.30.2026-msm89xx-msm8916-openstick-jz02v10-linux-7.3.11-squashfs-sysupgrade.bin
 ```
 
-其中日期为编译当日（北京时间），`<类型>` 对应 `sysupgrade.bin`、`boot.img`、`system.img` 等。
+其中日期为编译当日（北京时间），`<类型>` 对应 7.x 的 `squashfs-sysupgrade.bin` / `squashfs-boot.img` / `squashfs-system.img`，或 6.x 的 `ext4-boot.img.gz` / `ext4-system.img.gz`。
 
 - 产物目录 `dist/` 主要文件（下表以 `<prefix>` 代表 `immortalwrt-<MM.DD.YYYY>-msm89xx-msm8916-openstick-<device>-linux-<内核版本>`）：
 
 | 文件 | 用途 |
 | --- | --- |
-| `<prefix>-squashfs-sysupgrade.bin` | **系统内升级（仅 7.x）**：已运行 OpenWrt/ImmortalWrt 时使用 `sysupgrade`（不保留配置加 `-n`）；6.x 上游 target 只输出 boot/system，不生成此文件 |
-| `<prefix>-squashfs-boot.img` / `<prefix>-squashfs-system.img` | OpenWrt 原始 boot / system 镜像（7.x 与 6.x 均有） |
+| `<prefix>-squashfs-sysupgrade.bin` | **系统内升级（仅 7.x）**：已运行 OpenWrt/ImmortalWrt 时使用 `sysupgrade`（不保留配置加 `-n`）；6.x 上游 target 不生成此文件 |
+| `<prefix>-squashfs-boot.img` / `<prefix>-squashfs-system.img` | 7.x 原始 boot / system 镜像 |
+| `<prefix>-ext4-boot.img.gz` / `<prefix>-ext4-system.img.gz` | 6.x 原始镜像（ext4 rootfs + gzip；`boot` 为 mkbootimg 格式，`system` 解压后为 Android sparse 格式） |
 | `<prefix>-flash-edl.zip` | **7.x 首次刷入 / 9008 EDL 镜像包**：512 字节对齐的 raw `boot.img`、`rootfs.img` 与说明 |
-| `<prefix>-flash-images.zip` | **6.x 镜像包**：原始 `boot.img` 与 `system.img`（该上游 target 的 system 为 sparse 格式，不做二次转换）；按 6.x 对应流程刷写 |
+| `<prefix>-flash-images.zip` | **6.x 镜像包**：由 `*-ext4-*.img.gz` 解压得到的 `boot.img` 与 `system.img`（`system.img` 为 sparse 格式，不做二次转换）；按 6.x 对应流程刷写 |
 | `<prefix>.manifest`、`<prefix>-config.buildinfo`、`<prefix>-feeds.buildinfo`、`<prefix>-profiles.json`、`<prefix>-sha256sums` | 构建元数据与 OpenWrt 原始校验 |
 | `<prefix>-BUILD-INFO.txt` | 机型、内核、上游提交、初始化摘要（不含密码）、包增删与自动依赖列表 |
 | `<prefix>-release-notes.md` | 该内核版本的详细构建说明 |
@@ -408,8 +409,10 @@ uci show dhcp.@dnsmasq[0]
 ## 注意事项与已知限制
 
 - **社区 target**：`msm89xx` 不是 OpenWrt/ImmortalWrt 官方 target；7.x 依赖 `overlay/msm89xx`，6.x 依赖 `lkiuyu/immortalwrt`。上游或第三方 feed 变动可能导致编译失败；首次建议先编默认的 `jz02v10 + 7.3.11`，再尝试其它组合。
-- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且其上游镜像规则只生成 `boot.img` / `system.img`（无 `sysupgrade.bin`，`system.img` 为 sparse 格式，以 `<prefix>-flash-images.zip` 原样打包，不按 7.x 的 raw rootfs 方式对齐）；短信/VoLTE 通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 引入的 SimAdmin 提供，与 7.x 功能一致。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
+- **6.x 与 7.x 差异**：6.x 使用参考仓库的 opkg 基线与 lkiuyu openstick 源，默认不含 `luci-app-package-manager` / `gc` 等 7.x 专属推荐包，且其上游镜像规则只生成 `*-ext4-boot.img.gz` / `*-ext4-system.img.gz`（无 `sysupgrade.bin`，`system.img` 解压后为 sparse 格式，以 `<prefix>-flash-images.zip` 解压打包，不按 7.x 的 raw rootfs 方式对齐）；短信/VoLTE 通过 `config/plugins-6x.conf` 从 `xuxin1955/openstick-feeds` 引入的 SimAdmin 提供，与 7.x 功能一致。如需其它插件请通过 `packages.add` / `plugins.conf` 引入并确认与 6.x 兼容。
 - **内核版本**：7.3/7.4 的补丁集固定来自 `overlay/msm89xx`；选择 `kernel_override` 的更高补丁版本时，内核源码变化可能导致补丁偏移甚至失败，需自行验证。6.x 的版本来自锁定提交与 `kernels.json`。
+- **6.12 的 attr 兼容补丁**：Linux 6.13 才引入 `struct xattr_args`，而 musl 已提供 `__NR_getxattrat/__NR_setxattrat`，导致当前 `packages` feed 的 `attr 2.6.0` 在 6.12 上编译失败。`diy-part2.sh` 会为 lkiuyu 分支自动注入 `overlay/msm89xx-6x/patches/010-attr-xattrat-older-kernel-headers.patch`（仅在 `PKG_VERSION:=2.6.0` 时添加，补丁按 `LINUX_VERSION_CODE >= 6.13` 自动启用，6.18/7.x 行为不变）。
+- **6.18 的 iptables 模块冲突补丁**：lkiuyu 的 `netfilter.mk` 中 `kmod-nf-ipt` 依赖 `kmod-iptables`，但两个包都安装 `ip_tables.ko` / `x_tables.ko`，导致 `package/install` 阶段 opkg 报 `check_data_file_clashes`（退出码 255）。`diy-part2.sh` 在非 6.12 的 lkiuyu 构建中应用 `overlay/msm89xx-6x/patches/020-netfilter-drop-duplicate-iptables-files.patch`：`kmod-iptables` 仅保留 legacy KCONFIG 作用，模块由 `kmod-nf-ipt` 统一提供并自动加载。
 - **密码与发布**：见上文隐私说明；固件包含首启凭据，公开 Release 前请确认。
 - **Wi-Fi 默认值只应用一次**：`20-custom-wifi` 通过 `/etc/custom-wifi.pending` 实现一次性初始化，之后以 LuCI 配置为准。
 - **构建时长**：约 1.5–2 小时；GitHub 单 job 上限 6 小时，超时会失败。免费额度有限，请按需编译。

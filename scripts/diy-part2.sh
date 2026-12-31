@@ -24,6 +24,26 @@ if [ "$KERNEL_SOURCE" = "official" ]; then
   [ -x scripts/filter-kconfig-builtin-y.py ] || chmod +x scripts/filter-kconfig-builtin-y.py
 fi
 
+if [ "$KERNEL_SOURCE" = "lkiuyu" ]; then
+  # 6.12 内核头文件缺少 struct xattr_args，而 musl 已提供 __NR_getxattrat/__NR_setxattrat，
+  # 当前 packages feed 的 attr 2.6.0 会因此编译失败；补丁按内核版本自动生效（6.13+ 保持原逻辑）。
+  attr_pkg="feeds/packages/utils/attr"
+  attr_patch="$WORKSPACE/overlay/msm89xx-6x/patches/010-attr-xattrat-older-kernel-headers.patch"
+  if [ -f "$attr_pkg/Makefile" ] && grep -q '^PKG_VERSION:=2\.6\.0$' "$attr_pkg/Makefile" && [ -f "$attr_patch" ]; then
+    mkdir -p "$attr_pkg/patches"
+    if [ ! -f "$attr_pkg/patches/010-attr-xattrat-older-kernel-headers.patch" ]; then
+      cp "$attr_patch" "$attr_pkg/patches/"
+      echo "[part2] attr 2.6.0: 已添加旧内核头文件 xattrat 兼容补丁"
+    fi
+  fi
+
+  # 6.18：kmod-nf-ipt 与 kmod-iptables 重复安装 ip_tables.ko / x_tables.ko，opkg 安装阶段会报文件冲突；
+  # 让 kmod-iptables 仅保留 KCONFIG 作用，模块仍由 kmod-nf-ipt 提供（6.12 不涉及该分支）。
+  if [ "$KERNEL_SERIES" != "6.12" ] && grep -q 'LINUX_DIR)/net/ipv4/netfilter/ip_tables.ko' package/kernel/linux/modules/netfilter.mk; then
+    apply_patch "$WORKSPACE/overlay/msm89xx-6x/patches/020-netfilter-drop-duplicate-iptables-files.patch"
+  fi
+fi
+
 # ---- 基础系统默认值（运行时仍由 99-custom-init 再次写入，双保险）----
 LAN_IP="${INIT_LAN_IP:-192.168.10.1}"
 if [ -f package/base-files/files/bin/config_generate ]; then
